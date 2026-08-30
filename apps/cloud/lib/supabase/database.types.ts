@@ -94,8 +94,12 @@ export type Database = {
           event: string
           id: number
           organization_id: string
+          operation_id: string | null
+          attempt_id: string | null
+          apply_request_id: string | null
           pending_id: string | null
           provider: string
+          result_status: string | null
           summary: string
           tool: string
         }
@@ -108,8 +112,12 @@ export type Database = {
           event: string
           id?: never
           organization_id: string
+          operation_id?: string | null
+          attempt_id?: string | null
+          apply_request_id?: string | null
           pending_id?: string | null
           provider: string
+          result_status?: string | null
           summary: string
           tool: string
         }
@@ -122,8 +130,12 @@ export type Database = {
           event?: string
           id?: never
           organization_id?: string
+          operation_id?: string | null
+          attempt_id?: string | null
+          apply_request_id?: string | null
           pending_id?: string | null
           provider?: string
+          result_status?: string | null
           summary?: string
           tool?: string
         }
@@ -325,6 +337,291 @@ export type Database = {
         Relationships: [
           {
             foreignKeyName: "findings_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      operation_attempts: {
+        Row: {
+          apply_request_id: string
+          attempt_id: string
+          created_at: string
+          executor_state: string
+          fencing_token: number
+          lease_expires_at: string
+          operation_id: string
+          organization_id: string
+          phase: string
+          result: Json | null
+          retry_of_attempt_id: string | null
+          settled_at: string | null
+          status: string
+        }
+        Insert: {
+          apply_request_id: string
+          attempt_id: string
+          created_at: string
+          executor_state: string
+          fencing_token: number
+          lease_expires_at: string
+          operation_id: string
+          organization_id: string
+          phase: string
+          result?: Json | null
+          retry_of_attempt_id?: string | null
+          settled_at?: string | null
+          status: string
+        }
+        Update: {
+          apply_request_id?: string
+          attempt_id?: string
+          created_at?: string
+          executor_state?: string
+          fencing_token?: number
+          lease_expires_at?: string
+          operation_id?: string
+          organization_id?: string
+          phase?: string
+          result?: Json | null
+          retry_of_attempt_id?: string | null
+          settled_at?: string | null
+          status?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "operation_attempts_operation_id_fkey"
+            columns: ["operation_id"]
+            isOneToOne: false
+            referencedRelation: "operation_ledger"
+            referencedColumns: ["operation_id"]
+          },
+          {
+            foreignKeyName: "operation_attempts_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "operation_attempts_retry_of_attempt_id_fkey"
+            columns: ["retry_of_attempt_id"]
+            isOneToOne: false
+            referencedRelation: "operation_attempts"
+            referencedColumns: ["attempt_id"]
+          },
+        ]
+      }
+      operation_events: {
+        Row: {
+          apply_request_id: string | null
+          attempt_id: string | null
+          created_at: string
+          event: string
+          event_id: number
+          operation_id: string
+          organization_id: string
+          payload: Json
+        }
+        Insert: {
+          apply_request_id?: string | null
+          attempt_id?: string | null
+          created_at: string
+          event: string
+          event_id?: never
+          operation_id: string
+          organization_id: string
+          payload: Json
+        }
+        Update: {
+          apply_request_id?: string | null
+          attempt_id?: string | null
+          created_at?: string
+          event?: string
+          event_id?: never
+          operation_id?: string
+          organization_id?: string
+          payload?: Json
+        }
+        Relationships: [
+          {
+            foreignKeyName: "operation_events_operation_id_fkey"
+            columns: ["operation_id"]
+            isOneToOne: false
+            referencedRelation: "operation_ledger"
+            referencedColumns: ["operation_id"]
+          },
+          {
+            foreignKeyName: "operation_events_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      operation_ledger: {
+        Row: {
+          account_id: string
+          created_at: string
+          current_attempt_id: string | null
+          expires_at: string
+          fencing_version: number
+          operation: Json
+          operation_hash: string
+          operation_id: string
+          organization_id: string
+          pending_id: string
+          preview: Json
+          provider: string
+          status: string
+          target_key: string
+          tool: string
+        }
+        Insert: {
+          account_id: string
+          created_at: string
+          current_attempt_id?: string | null
+          expires_at: string
+          fencing_version?: number
+          operation: Json
+          operation_hash: string
+          operation_id: string
+          organization_id: string
+          pending_id: string
+          preview: Json
+          provider: string
+          status: string
+          target_key: string
+          tool: string
+        }
+        Update: {
+          account_id?: string
+          created_at?: string
+          current_attempt_id?: string | null
+          expires_at?: string
+          fencing_version?: number
+          operation?: Json
+          operation_hash?: string
+          operation_id?: string
+          organization_id?: string
+          pending_id?: string
+          preview?: Json
+          provider?: string
+          status?: string
+          target_key?: string
+          tool?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "operation_ledger_current_attempt_fkey"
+            columns: ["current_attempt_id"]
+            isOneToOne: false
+            referencedRelation: "operation_attempts"
+            referencedColumns: ["attempt_id"]
+          },
+          {
+            foreignKeyName: "operation_ledger_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "operation_ledger_pending_id_fkey"
+            columns: ["pending_id"]
+            isOneToOne: false
+            referencedRelation: "pending_operations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      operation_target_fences: {
+        Row: {
+          attempt_id: string
+          created_at: string
+          operation_id: string
+          organization_id: string
+          reason: string
+          target_key: string
+        }
+        Insert: {
+          attempt_id: string
+          created_at: string
+          operation_id: string
+          organization_id: string
+          reason: string
+          target_key: string
+        }
+        Update: {
+          attempt_id?: string
+          created_at?: string
+          operation_id?: string
+          organization_id?: string
+          reason?: string
+          target_key?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "operation_target_fences_attempt_id_fkey"
+            columns: ["attempt_id"]
+            isOneToOne: false
+            referencedRelation: "operation_attempts"
+            referencedColumns: ["attempt_id"]
+          },
+          {
+            foreignKeyName: "operation_target_fences_operation_id_fkey"
+            columns: ["operation_id"]
+            isOneToOne: false
+            referencedRelation: "operation_ledger"
+            referencedColumns: ["operation_id"]
+          },
+          {
+            foreignKeyName: "operation_target_fences_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      operation_write_permits: {
+        Row: {
+          attempt_id: string
+          evidence: Json
+          fencing_token: number
+          issued_at: string
+          organization_id: string
+          permit_id: string
+        }
+        Insert: {
+          attempt_id: string
+          evidence: Json
+          fencing_token: number
+          issued_at: string
+          organization_id: string
+          permit_id: string
+        }
+        Update: {
+          attempt_id?: string
+          evidence?: Json
+          fencing_token?: number
+          issued_at?: string
+          organization_id?: string
+          permit_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "operation_write_permits_attempt_id_fkey"
+            columns: ["attempt_id"]
+            isOneToOne: true
+            referencedRelation: "operation_attempts"
+            referencedColumns: ["attempt_id"]
+          },
+          {
+            foreignKeyName: "operation_write_permits_organization_id_fkey"
             columns: ["organization_id"]
             isOneToOne: false
             referencedRelation: "organizations"
@@ -562,6 +859,7 @@ export type Database = {
           id: string
           operation: Json
           operation_hash: string
+          operation_id: string
           organization_id: string
           preview: Json
           provider: string
@@ -574,6 +872,7 @@ export type Database = {
           id: string
           operation: Json
           operation_hash: string
+          operation_id: string
           organization_id: string
           preview: Json
           provider: string
@@ -586,6 +885,7 @@ export type Database = {
           id?: string
           operation?: Json
           operation_hash?: string
+          operation_id?: string
           organization_id?: string
           preview?: Json
           provider?: string

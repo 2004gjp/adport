@@ -101,7 +101,7 @@ describe('adport MCP server', () => {
         arguments: { ...args, pending_operation_id: first.pending_operation_id },
       })) as never,
     ) as { status: string };
-    expect(second.status).toBe('applied');
+    expect(second.status).toBe('succeeded');
 
     const campaigns = textOf(
       (await client.callTool({ name: 'mock_list_campaigns', arguments: { account_id: 'mock-1' } })) as never,

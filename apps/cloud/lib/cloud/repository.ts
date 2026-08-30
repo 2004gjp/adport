@@ -263,16 +263,23 @@ export async function recordAudit(
     tool: string;
     accountId: string;
     pendingId?: string;
+    operationId?: string;
+    attemptId?: string;
+    applyRequestId?: string;
+    resultStatus?: AuditEntry['resultStatus'];
     summary: string;
     details?: unknown;
   },
 ): Promise<void> {
   await db()`
     insert into public.audit_events
-      (organization_id, actor_user_id, api_key_id, event, provider, tool, account_id, pending_id, summary, details)
+      (organization_id, actor_user_id, api_key_id, event, provider, tool, account_id, pending_id,
+       operation_id, attempt_id, apply_request_id, result_status, summary, details)
     values
       (${principal.organizationId}, ${principal.userId ?? null}, ${principal.apiKeyId ?? null}, ${entry.event},
-       ${entry.provider}, ${entry.tool}, ${entry.accountId}, ${entry.pendingId ?? null}, ${entry.summary},
+       ${entry.provider}, ${entry.tool}, ${entry.accountId}, ${entry.pendingId ?? null},
+       ${entry.operationId ?? null}, ${entry.attemptId ?? null}, ${entry.applyRequestId ?? null},
+       ${entry.resultStatus ?? null}, ${entry.summary},
        ${entry.details === undefined ? null : db().json(entry.details as never)})
   `;
 }
@@ -362,9 +369,9 @@ export class PostgresPendingStore {
   async put(operation: PendingOperation): Promise<void> {
     await db()`
       insert into public.pending_operations
-        (id, organization_id, provider, operation_hash, operation, preview, created_by, created_at, expires_at)
+        (id, operation_id, organization_id, provider, operation_hash, operation, preview, created_by, created_at, expires_at)
       values
-        (${operation.id}, ${this.principal.organizationId}, ${operation.provider}, ${operation.opHash},
+        (${operation.id}, ${operation.operationId}, ${this.principal.organizationId}, ${operation.provider}, ${operation.opHash},
          ${db().json(operation.op as never)}, ${db().json(operation.preview as never)},
          ${this.principal.userId ?? null}, ${operation.createdAt}, ${operation.expiresAt})
     `;
@@ -373,6 +380,7 @@ export class PostgresPendingStore {
   async get(id: string): Promise<PendingOperation | undefined> {
     const rows = await db()<Array<{
       id: string;
+      operationId: string;
       provider: string;
       operationHash: string;
       operation: PendingOperation['op'];
@@ -380,7 +388,7 @@ export class PostgresPendingStore {
       createdAt: Date;
       expiresAt: Date;
     }>>`
-      select id, provider, operation_hash, operation, preview, created_at, expires_at
+      select id, operation_id, provider, operation_hash, operation, preview, created_at, expires_at
       from public.pending_operations
       where id = ${id} and organization_id = ${this.principal.organizationId} and consumed_at is null
       limit 1
@@ -389,6 +397,7 @@ export class PostgresPendingStore {
     if (!row) return undefined;
     return {
       id: row.id,
+      operationId: row.operationId,
       provider: row.provider,
       opHash: row.operationHash,
       op: row.operation,

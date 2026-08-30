@@ -64,7 +64,8 @@ export class AuditRunner {
             for (const ruleFinding of rule.evaluate({ provider: provider.id, accountId, rows, range, actions, config })) {
               const id = `${rule.id}:${provider.id}:${accountId}:${ruleFinding.entity.id}`;
               const existing = await this.store.get(id);
-              // Respect earlier human decisions: don't reopen dismissed/applied findings.
+              // Respect terminal or quarantined decisions: don't reopen dismissed,
+              // applied, or manual-review findings.
               if (existing && existing.status !== 'open') continue;
               const now = new Date().toISOString();
               const finding: AuditFinding = {

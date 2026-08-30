@@ -140,7 +140,7 @@ describe('createContext + ToolRegistry', () => {
       },
       ctx,
     )) as { status: string };
-    expect(second.status).toBe('applied');
+    expect(second.status).toBe('succeeded');
 
     const campaigns = (await registry.call('mock_list_campaigns', { account_id: 'mock-1' }, ctx)) as {
       campaigns: Array<{ id: string; dailyBudgetMicros: number }>;

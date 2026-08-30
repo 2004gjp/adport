@@ -154,7 +154,7 @@ describe('Meta E2E over MCP with doc-faithful Graph mocks', () => {
         arguments: { ...args, pending_operation_id: first.pending_operation_id },
       })) as never,
     ) as { status: string; result: { resourceIds: string[] } };
-    expect(second.status).toBe('applied');
+    expect(second.status).toBe('succeeded');
     expect(second.result.resourceIds).toEqual(['23851234567890123']);
 
     const applyCall = graphCalls.filter((c) => c.url.includes('/campaigns')).at(-1)!;

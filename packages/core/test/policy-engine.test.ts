@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AdportError } from '../src/errors.js';
 import { AuditLog } from '../src/policy/audit.js';
 import { PolicyEngine, hashOperation } from '../src/policy/engine.js';
@@ -95,14 +95,13 @@ describe('PolicyEngine.apply', () => {
     const op = budgetOp('c1', 12_000_000);
     const { pendingOperationId } = await engine.validate(provider, op);
     const outcome = await engine.apply(provider, op, pendingOperationId);
-    expect(outcome.result.applied).toBe(true);
+    expect(outcome.result?.applied).toBe(true);
     expect(provider.listCampaigns('mock-1').find((c) => c.id === 'c1')?.dailyBudgetMicros).toBe(12_000_000);
-    // Pending id is single-use.
-    await expect(engine.apply(provider, op, pendingOperationId)).rejects.toMatchObject({
-      code: 'PENDING_NOT_FOUND',
-    });
+    // A transport replay returns the settled attempt and cannot write twice.
+    const replay = await engine.apply(provider, op, pendingOperationId);
+    expect(replay).toEqual(outcome);
     const events = (await audit.read()).map((e) => e.event);
-    expect(events).toEqual(['validated', 'applied']);
+    expect(events).toEqual(['validated', 'execution_result']);
   });
 
   it('rejects apply when the operation differs from what was validated', async () => {
@@ -117,6 +116,7 @@ describe('PolicyEngine.apply', () => {
     const past = new Date(Date.now() - 60_000).toISOString();
     await pending.put({
       id: 'expired-id',
+      operationId: 'expired-operation-id',
       provider: 'mock',
       opHash: hashOperation(op),
       op,
@@ -127,6 +127,31 @@ describe('PolicyEngine.apply', () => {
     await expect(engine.apply(provider, op, 'expired-id')).rejects.toMatchObject({
       code: 'PENDING_EXPIRED',
     });
+  });
+
+  it('pending_operation_id 在 expires_at 时刻即失效', async () => {
+    vi.useFakeTimers();
+    try {
+      const now = new Date('2026-08-30T00:00:00.000Z');
+      vi.setSystemTime(now);
+      const op = budgetOp('c1', 12_000_000);
+      await pending.put({
+        id: 'expires-now',
+        operationId: 'operation-expires-now',
+        provider: 'mock',
+        opHash: hashOperation(op),
+        op,
+        preview: { summary: '', changes: [], coercions: [], budgetDeltas: [], serverValidated: false },
+        createdAt: new Date(now.getTime() - 60_000).toISOString(),
+        expiresAt: now.toISOString(),
+      });
+
+      await expect(engine.apply(provider, op, 'expires-now')).rejects.toMatchObject({
+        code: 'PENDING_EXPIRED',
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('rejects unknown pending ids', async () => {

@@ -16,6 +16,7 @@ export {
 } from './model.js';
 export {
   ProviderRegistry,
+  assertExecutionEvidence,
   selectConnectedProviders,
   type Account,
   type AdProvider,
@@ -23,7 +24,11 @@ export {
   type ProviderCapabilities,
   type StandardAction,
   type StandardActions,
+  type ExecutionEvidence,
+  type ExecutionStatus,
   type WriteGuard,
+  type WriteExecutionContext,
+  type WritePermit,
   type WriteKind,
   type WriteOperation,
   type WritePreview,
@@ -46,7 +51,21 @@ export { CredentialStore, type CredentialRecord, type CredentialSource } from '.
 export { policySchema, loadPolicy, DEFAULT_POLICY, type Policy, type LoadedPolicy } from './policy/policy.js';
 export { PendingStore, type PendingOperation, type PendingOperationStore } from './policy/pending.js';
 export { AuditLog, type AuditEntry, type AuditEntryStore } from './policy/audit.js';
-export { PolicyEngine, hashOperation, type ApplyOutcome, type ValidationOutcome } from './policy/engine.js';
+export {
+  SqliteOperationLedger,
+  type AttemptClaim,
+  type AttemptRecord,
+  type LedgerEvent,
+  type OperationLedger,
+  type OperationRecord,
+} from './policy/ledger.js';
+export {
+  PolicyEngine,
+  hashOperation,
+  type ApplyOutcome,
+  type ApplyRequest,
+  type ValidationOutcome,
+} from './policy/engine.js';
 export {
   ToolRegistry,
   defineTool,

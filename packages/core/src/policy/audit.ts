@@ -5,11 +5,15 @@ import { adportHome } from '../paths.js';
 export interface AuditEntry {
   ts: string;
   /** 'note' records external/manual changes made outside adport's write path. */
-  event: 'validated' | 'applied' | 'rejected' | 'note';
+  event: 'validated' | 'execution_result' | 'rejected' | 'note' | 'applied';
   provider: string;
   tool: string;
   accountId: string;
   pendingId?: string;
+  operationId?: string;
+  attemptId?: string;
+  applyRequestId?: string;
+  resultStatus?: 'succeeded' | 'conflict' | 'not_applied' | 'unknown';
   summary: string;
   details?: unknown;
 }

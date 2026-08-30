@@ -64,7 +64,7 @@ export function auditTools(): AnyToolDefinition[] {
       namespace: 'audit',
       description: 'List persisted audit findings/recommendations (default: open ones), most severe first.',
       input: z.object({
-        status: z.enum(['open', 'dismissed', 'applied']).default('open'),
+        status: z.enum(['open', 'dismissed', 'applied', 'manual_review']).default('open'),
         provider: z.string().optional(),
       }),
       annotations: { readOnly: true },
@@ -89,10 +89,12 @@ export function auditTools(): AnyToolDefinition[] {
       namespace: 'audit',
       description:
         "Execute a finding's proposed action through the normal two-step write flow: first call returns the dry-run " +
-        'preview and pending_operation_id; second call (with the id) applies and marks the finding applied.',
+        'preview and pending_operation_id; only a succeeded result marks the finding applied. UNKNOWN is quarantined for manual review.',
       input: z.object({
         finding_id: z.string(),
         pending_operation_id: z.string().optional(),
+        apply_request_id: z.string().min(1).optional(),
+        retry_of_attempt_id: z.string().min(1).optional(),
       }),
       annotations: { readOnly: false, openWorld: true },
       async handler(input, ctx) {
@@ -116,11 +118,15 @@ export function auditTools(): AnyToolDefinition[] {
           {
             ...finding.proposedAction.input,
             ...(input.pending_operation_id ? { pending_operation_id: input.pending_operation_id } : {}),
+            ...(input.apply_request_id ? { apply_request_id: input.apply_request_id } : {}),
+            ...(input.retry_of_attempt_id ? { retry_of_attempt_id: input.retry_of_attempt_id } : {}),
           },
           ctx,
         )) as { status?: string };
-        if (result.status === 'applied') {
+        if (result.status === 'succeeded') {
           await store.setStatus(finding.id, 'applied');
+        } else if (result.status === 'unknown') {
+          await store.setStatus(finding.id, 'manual_review');
         }
         return { finding_id: finding.id, action: finding.proposedAction, result };
       },

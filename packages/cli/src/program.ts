@@ -287,7 +287,7 @@ export function buildProgram(io: ProgramIO = defaultIO): Command {
   recommendations
     .command('list', { isDefault: true })
     .description('List findings (default: open), most severe first')
-    .option('--status <status>', 'open | dismissed | applied', 'open')
+    .option('--status <status>', 'open | dismissed | applied | manual_review', 'open')
     .option('--json', 'JSON output')
     .action(async (opts: { status: string; json?: boolean }) => {
       const rt = await commandRuntime();
@@ -313,11 +313,18 @@ export function buildProgram(io: ProgramIO = defaultIO): Command {
     .command('apply <findingId>')
     .description('Run a finding\'s proposed action through the two-step validate→apply flow')
     .option('--pending <id>', 'pending_operation_id from the validation step')
-    .action(async (findingId: string, opts: { pending?: string }) => {
+    .option('--request <id>', 'stable apply_request_id; reuse it only for network replay')
+    .option('--retry-of <attemptId>', 'explicit retry of a proven pre-write attempt failure')
+    .action(async (findingId: string, opts: { pending?: string; request?: string; retryOf?: string }) => {
       const rt = await commandRuntime();
       const result = await rt.registry.call(
         'recommendation_apply',
-        { finding_id: findingId, pending_operation_id: opts.pending },
+        {
+          finding_id: findingId,
+          pending_operation_id: opts.pending,
+          apply_request_id: opts.request,
+          retry_of_attempt_id: opts.retryOf,
+        },
         rt.ctx,
       );
       io.out(json(result));

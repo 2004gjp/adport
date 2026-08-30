@@ -5,6 +5,7 @@ import type { WriteOperation, WritePreview } from '../provider.js';
 
 export interface PendingOperation {
   id: string;
+  operationId: string;
   provider: string;
   opHash: string;
   op: WriteOperation;

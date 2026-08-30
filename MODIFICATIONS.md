@@ -3,9 +3,9 @@
 This repository is based on AdPort commit
 `99f91aedae000760744f8d96cbbb6e665b2ffedf`.
 
-The upstream Apache-2.0 `LICENSE` is retained unchanged. Files modified from
-the upstream baseline carry a short modification notice. New Wanxiang files
-are part of this derivative work.
+The upstream Apache-2.0 `LICENSE` is retained unchanged. Changes from the
+upstream baseline are recorded in Git history and this document. New Wanxiang
+files are part of this derivative work.
 
 ## PR0 — fork baseline
 
@@ -19,3 +19,12 @@ are part of this derivative work.
 
 No advertising Provider behavior, browser selector, input action, save action,
 or real-account operation is changed in PR0.
+
+## PR1 — reliable execution contract
+
+- Replaced boolean-only write completion with provider-neutral execution
+  results and end-to-end UNKNOWN/manual-review propagation.
+- Added authoritative SQLite and tenant-scoped Postgres operation ledgers with
+  request deduplication, attempts, fencing, leases and durable write permits.
+- Added a durable pre-write callback to existing API Provider mutation paths;
+  no Wanxiang browser write is connected in this PR.

@@ -20,6 +20,7 @@ import {
   upsertProviderConnection,
 } from '@/lib/cloud/repository';
 import { createTenantRuntime } from '@/lib/cloud/runtime';
+import { PostgresOperationLedger } from '@/lib/cloud/operation-ledger';
 import { processStripeEvent } from '@/lib/cloud/billing';
 import { getOnboardingState, updateOnboardingState } from '@/lib/cloud/onboarding';
 import { createFeedbackMessage } from '@/lib/cloud/support';
@@ -282,6 +283,7 @@ describeDatabase('Supabase tenant boundary', () => {
     const id = randomUUID();
     await pending.put({
       id,
+      operationId: randomUUID(),
       provider: 'google',
       opHash: 'hash',
       op: { tool: 'test', provider: 'google', accountId: '1234567890', kind: 'update', payload: { status: 'PAUSED' } },
@@ -352,6 +354,7 @@ describeDatabase('Supabase tenant boundary', () => {
       DEFAULT_POLICY,
       new PostgresPendingStore(principal),
       new PostgresAuditStore(principal),
+      new PostgresOperationLedger(principal),
     );
     const { ctx, registry } = await createContext({ includeMock: true, engine });
     const input = { account_id: 'mock-1', campaign_id: 'c1', status: 'PAUSED' as const };
@@ -368,7 +371,7 @@ describeDatabase('Supabase tenant boundary', () => {
       { ...input, pending_operation_id: preview.pending_operation_id },
       ctx,
     )) as { status: string };
-    expect(applied.status).toBe('applied');
+    expect(applied.status).toBe('succeeded');
     expect(await new PostgresPendingStore(principal).get(preview.pending_operation_id)).toBeUndefined();
 
     const events = await db()<Array<{ event: string }>>`
@@ -376,6 +379,6 @@ describeDatabase('Supabase tenant boundary', () => {
       where organization_id = ${firstOrgId} and pending_id = ${preview.pending_operation_id}
       order by created_at asc
     `;
-    expect(events.map((event) => event.event)).toEqual(['validated', 'applied']);
+    expect(events.map((event) => event.event)).toEqual(['validated', 'execution_result']);
   });
 });

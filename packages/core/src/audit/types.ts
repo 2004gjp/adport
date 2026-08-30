@@ -2,7 +2,7 @@ import type { DateRange, MetricName, ReportRow } from '../model.js';
 import type { StandardAction, StandardActions } from '../provider.js';
 
 export type FindingSeverity = 'info' | 'warn' | 'critical';
-export type FindingStatus = 'open' | 'dismissed' | 'applied';
+export type FindingStatus = 'open' | 'dismissed' | 'applied' | 'manual_review';
 
 /**
  * A single audit finding. Deliberately NOT aggregated into any kind of

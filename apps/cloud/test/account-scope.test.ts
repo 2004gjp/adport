@@ -16,7 +16,16 @@ function provider(): AdProvider {
       })),
     })),
     previewWrite: vi.fn(async () => ({ summary: 'preview', changes: [], coercions: [], budgetDeltas: [], serverValidated: true })),
-    applyWrite: vi.fn(async () => ({ applied: true as const, resourceIds: ['c1'] })),
+    applyWrite: vi.fn(async () => ({
+      status: 'succeeded' as const,
+      applied: true as const,
+      resourceIds: ['c1'],
+      evidence: {
+        kind: 'provider_response',
+        observedAt: '2026-08-30T00:00:00.000Z',
+        facts: { resourceIds: ['c1'] },
+      },
+    })),
   };
 }
 

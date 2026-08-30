@@ -79,7 +79,7 @@ describe('recommendation tools', () => {
       { finding_id: finding.id, pending_operation_id: first.result.pending_operation_id },
       ctx,
     )) as { result: { status: string } };
-    expect(second.result.status).toBe('applied');
+    expect(second.result.status).toBe('succeeded');
     expect((await new FindingsStore().get(finding.id))!.status).toBe('applied');
 
     const campaigns = (await registry.call('mock_list_campaigns', { account_id: 'mock-1' }, ctx)) as {
@@ -109,6 +109,44 @@ describe('recommendation tools', () => {
     });
     await expect(registry.call('recommendation_apply', { finding_id: 'manual:mock:mock-1:c1' }, ctx)).rejects.toThrow(
       /human judgment/,
+    );
+  });
+
+  it('UNKNOWN 将建议标记为待核对而不是已执行', async () => {
+    const { ctx, registry } = await createContext({ includeMock: true });
+    await registry.call('audit_run', {}, ctx);
+    const listed = (await registry.call('recommendations_list', {}, ctx)) as {
+      findings: Array<{ id: string; ruleId: string }>;
+    };
+    const finding = listed.findings.find((item) => item.ruleId === 'zero-conversion-spend')!;
+    const preview = (await registry.call('recommendation_apply', { finding_id: finding.id }, ctx)) as {
+      result: { pending_operation_id: string };
+    };
+    const provider = ctx.providers.get('mock');
+    provider.applyWrite = async () => ({
+      status: 'unknown',
+      applied: null,
+      evidence: {
+        kind: 'browser',
+        observedAt: '2026-08-30T00:05:00.000Z',
+        facts: { phase: 'save_intent', readback: 'unavailable' },
+      },
+    });
+
+    const result = (await registry.call(
+      'recommendation_apply',
+      {
+        finding_id: finding.id,
+        pending_operation_id: preview.result.pending_operation_id,
+        apply_request_id: 'apply-request-unknown',
+      },
+      ctx,
+    )) as { result: { status: string } };
+
+    expect(result.result.status).toBe('unknown');
+    expect((await new FindingsStore().get(finding.id))!.status).toBe('manual_review');
+    await expect(registry.call('recommendation_apply', { finding_id: finding.id }, ctx)).rejects.toThrow(
+      /manual_review/,
     );
   });
 });

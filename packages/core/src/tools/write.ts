@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { AdportError } from '../errors.js';
 import type { WriteKind, WriteOperation } from '../provider.js';
 import { defineTool, type AnyToolDefinition } from './registry.js';
 
@@ -18,6 +19,7 @@ export function guardedWriteTool<S extends z.ZodObject<z.ZodRawShape>>(def: {
   provider: string;
   kind: WriteKind;
   payload: S;
+  targetKey?: (input: { accountId: string; payload: Record<string, unknown> }) => string;
   destructive?: boolean;
 }): AnyToolDefinition {
   const input = def.payload.extend({
@@ -26,6 +28,16 @@ export function guardedWriteTool<S extends z.ZodObject<z.ZodRawShape>>(def: {
       .string()
       .optional()
       .describe('Omit to get a dry-run preview; pass the returned id to apply.'),
+    apply_request_id: z
+      .string()
+      .min(1)
+      .optional()
+      .describe('Stable id for one apply request. Network retries must reuse it.'),
+    retry_of_attempt_id: z
+      .string()
+      .min(1)
+      .optional()
+      .describe('Required only for an explicit, policy-authorized retry of a proven pre-write failure.'),
   });
 
   return defineTool({
@@ -35,9 +47,17 @@ export function guardedWriteTool<S extends z.ZodObject<z.ZodRawShape>>(def: {
     input,
     annotations: { readOnly: false, destructive: def.destructive ?? false },
     async handler(raw, ctx) {
-      const { account_id, pending_operation_id, ...payload } = raw as Record<string, unknown> & {
+      const {
+        account_id,
+        pending_operation_id,
+        apply_request_id,
+        retry_of_attempt_id,
+        ...payload
+      } = raw as Record<string, unknown> & {
         account_id: string;
         pending_operation_id?: string;
+        apply_request_id?: string;
+        retry_of_attempt_id?: string;
       };
       const provider = ctx.providers.get(def.provider);
       const op: WriteOperation = {
@@ -45,6 +65,7 @@ export function guardedWriteTool<S extends z.ZodObject<z.ZodRawShape>>(def: {
         provider: def.provider,
         accountId: account_id,
         kind: def.kind,
+        ...(def.targetKey ? { targetKey: def.targetKey({ accountId: account_id, payload }) } : {}),
         payload,
       };
       if (!pending_operation_id) {
@@ -53,14 +74,39 @@ export function guardedWriteTool<S extends z.ZodObject<z.ZodRawShape>>(def: {
           status: 'pending_validation',
           applied: false,
           pending_operation_id: outcome.pendingOperationId,
+          operation_id: outcome.operationId,
           expires_at: outcome.expiresAt,
           preview: outcome.preview,
           next_step:
             'Review the preview. To apply, call this tool again with the same arguments plus pending_operation_id.',
         };
       }
-      const outcome = await ctx.engine.apply(provider, op, pending_operation_id);
-      return { status: 'applied', applied: true, result: outcome.result, preview: outcome.preview };
+      if (retry_of_attempt_id && !apply_request_id) {
+        throw new AdportError('INVALID_INPUT', 'Explicit retry requires a new apply_request_id.');
+      }
+      const outcome = await ctx.engine.apply(provider, op, pending_operation_id, {
+        applyRequestId: apply_request_id ?? `initial:${pending_operation_id}`,
+        ...(retry_of_attempt_id ? { retryOfAttemptId: retry_of_attempt_id } : {}),
+      });
+      if (outcome.status === 'executing') {
+        return {
+          status: 'executing',
+          applied: null,
+          operation_id: outcome.operationId,
+          attempt_id: outcome.attemptId,
+          apply_request_id: outcome.applyRequestId,
+          preview: outcome.preview,
+        };
+      }
+      return {
+        status: outcome.result.status,
+        applied: outcome.result.applied,
+        operation_id: outcome.operationId,
+        attempt_id: outcome.attemptId,
+        apply_request_id: outcome.applyRequestId,
+        result: outcome.result,
+        preview: outcome.preview,
+      };
     },
   });
 }

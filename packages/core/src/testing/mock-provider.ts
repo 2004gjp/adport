@@ -14,6 +14,7 @@ import type {
   ProviderCapabilities,
   StandardActions,
   WriteGuard,
+  WriteExecutionContext,
   WriteOperation,
   WritePreview,
   WriteResult,
@@ -110,8 +111,14 @@ export class MockProvider implements AdProvider {
     return this.plan(op, guard).preview;
   }
 
-  async applyWrite(op: WriteOperation, guard: WriteGuard): Promise<WriteResult> {
-    return this.plan(op, guard).apply();
+  async applyWrite(op: WriteOperation, guard: WriteGuard, execution?: WriteExecutionContext): Promise<WriteResult> {
+    const plan = this.plan(op, guard);
+    await execution?.beforeWrite({
+      kind: 'provider_request_intent',
+      observedAt: new Date().toISOString(),
+      facts: { provider: this.id, tool: op.tool, accountId: op.accountId },
+    });
+    return plan.apply();
   }
 
   private account(accountId: string): MockAccount {
@@ -150,7 +157,16 @@ export class MockProvider implements AdProvider {
           },
           apply: () => {
             account.campaigns.push({ id, name: payload.name, status, dailyBudgetMicros: payload.daily_budget_micros });
-            return { applied: true, resourceIds: [id] };
+            return {
+              status: 'succeeded',
+              applied: true,
+              resourceIds: [id],
+              evidence: {
+                kind: 'provider_response',
+                observedAt: new Date().toISOString(),
+                facts: { resourceIds: [id] },
+              },
+            };
           },
         };
       }
@@ -172,7 +188,16 @@ export class MockProvider implements AdProvider {
           },
           apply: () => {
             campaign.dailyBudgetMicros = payload.daily_budget_micros;
-            return { applied: true, resourceIds: [campaign.id] };
+            return {
+              status: 'succeeded',
+              applied: true,
+              resourceIds: [campaign.id],
+              evidence: {
+                kind: 'provider_response',
+                observedAt: new Date().toISOString(),
+                facts: { resourceIds: [campaign.id] },
+              },
+            };
           },
         };
       }
@@ -187,7 +212,16 @@ export class MockProvider implements AdProvider {
           },
           apply: () => {
             campaign.status = payload.status;
-            return { applied: true, resourceIds: [campaign.id] };
+            return {
+              status: 'succeeded',
+              applied: true,
+              resourceIds: [campaign.id],
+              evidence: {
+                kind: 'provider_response',
+                observedAt: new Date().toISOString(),
+                facts: { resourceIds: [campaign.id] },
+              },
+            };
           },
         };
       }
@@ -202,7 +236,16 @@ export class MockProvider implements AdProvider {
           },
           apply: () => {
             campaign.status = 'REMOVED';
-            return { applied: true, resourceIds: [campaign.id] };
+            return {
+              status: 'succeeded',
+              applied: true,
+              resourceIds: [campaign.id],
+              evidence: {
+                kind: 'provider_response',
+                observedAt: new Date().toISOString(),
+                facts: { resourceIds: [campaign.id] },
+              },
+            };
           },
         };
       }
