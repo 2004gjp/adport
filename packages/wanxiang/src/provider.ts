@@ -111,7 +111,7 @@ export class WanxiangProvider implements AdProvider {
   private writeUnavailable(): AdportError {
     return new AdportError(
       'CAPABILITY_UNAVAILABLE',
-      'wanxiang: write execution is intentionally unavailable until the PR3 Browser Bridge contract is installed.',
+      'wanxiang: write execution remains intentionally unavailable in PR3; the first approved keyword write is a PR4-only capability.',
     );
   }
 }

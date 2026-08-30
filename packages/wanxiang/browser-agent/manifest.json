@@ -1,0 +1,46 @@
+{
+  "manifest_version": 3,
+  "name": "AdPort 万相台 Browser Agent",
+  "version": "0.4.0",
+  "minimum_chrome_version": "116",
+  "description": "为 AdPort 提供万相台同标签页导航、精确读取、受控单字段执行与保存后回读。",
+  "permissions": [
+    "storage",
+    "tabs"
+  ],
+  "host_permissions": [
+    "https://one.alimama.com/*",
+    "http://127.0.0.1:17772/*"
+  ],
+  "action": {
+    "default_title": "打开 AdPort 万相台 Browser Agent"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://one.alimama.com/*"
+      ],
+      "js": [
+        "modules/browser-flavor.js",
+        "modules/page-mode.js",
+        "modules/current-page-keyword-adapter.js",
+        "modules/agent-panel.js",
+        "modules/adport-content-agent.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "panel.css"
+      ],
+      "matches": [
+        "https://one.alimama.com/*"
+      ]
+    }
+  ]
+}

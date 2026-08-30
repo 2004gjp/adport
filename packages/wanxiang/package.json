@@ -12,19 +12,23 @@
       "import": "./dist/index.js"
     }
   },
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
   "scripts": {
     "build": "tsup src/index.ts --format esm --dts --sourcemap --clean",
-    "test": "vitest run",
+    "test": "vitest run && node --test --test-concurrency=1 browser-agent/test/*.test.js",
     "typecheck": "tsc --noEmit",
     "clean": "rm -rf dist"
   },
   "dependencies": {
     "@adport/core": "workspace:*",
+    "ws": "^8.21.3",
     "zod": "^4.4.3"
   },
   "devDependencies": {
     "@types/node": "^26.1.2",
+    "@types/ws": "^8.18.1",
     "tsup": "^8.3.0",
     "typescript": "^5.8.0",
     "vitest": "^4.1.10"

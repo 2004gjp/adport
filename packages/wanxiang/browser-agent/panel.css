@@ -1,0 +1,26 @@
+:host { all: initial; color: #17202a; font: 13px/1.5 "Microsoft YaHei", "PingFang SC", sans-serif; }
+* { box-sizing: border-box; }
+button { font: inherit; }
+.wx-launcher { position: fixed; right: 0; top: 34%; z-index: 2147483645; min-height: 42px; padding: 0 14px; border: 0; border-radius: 7px 0 0 7px; background: #0f7b61; color: #fff; font-weight: 700; cursor: pointer; box-shadow: 0 8px 24px rgb(15 23 42 / 24%); }
+.wx-panel { position: fixed; inset: 0 0 0 auto; z-index: 2147483646; width: min(620px, 96vw); background: #f5f7f8; border-left: 1px solid #d7dde4; box-shadow: -12px 0 36px rgb(15 23 42 / 18%); transform: translateX(105%); transition: transform 160ms ease; }
+.wx-panel.is-open { transform: translateX(0); }
+.wx-header { display: flex; align-items: center; justify-content: space-between; min-height: 66px; padding: 12px 16px; background: #fff; border-bottom: 1px solid #dfe4ea; }
+.wx-title { font-size: 18px; font-weight: 800; }
+.wx-subtitle, .wx-muted { color: #65717e; font-size: 12px; }
+.wx-icon-button { min-width: 34px; height: 34px; border: 1px solid #d5dde2; border-radius: 5px; background: #fff; cursor: pointer; }
+.wx-body { height: calc(100vh - 66px); overflow: auto; padding: 14px; }
+.wx-purpose-card, .wx-table-wrap { margin-bottom: 12px; padding: 16px; background: #fff; border: 1px solid #d7e0e5; border-radius: 8px; }
+.wx-purpose-card { border-left: 4px solid #0f7b61; }
+.wx-purpose-card > strong { display: block; color: #123b31; font-size: 16px; }
+.wx-purpose-card p { margin: 8px 0 14px; }
+.wx-status-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 12px 0; }
+.wx-status-grid span { min-width: 0; padding: 8px; background: #f0f6f4; border-radius: 5px; }
+.wx-status-grid small, .wx-status-grid strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wx-status-grid small { color: #6c7882; font-size: 10px; }
+.wx-button { min-height: 36px; padding: 7px 12px; border: 1px solid #0f7b61; border-radius: 5px; cursor: pointer; }
+.wx-button-primary { background: #0f7b61; color: #fff; }
+.wx-table-wrap { overflow: auto; padding: 0; }
+.wx-table { width: 100%; border-collapse: collapse; }
+.wx-table th, .wx-table td { padding: 9px; border-bottom: 1px solid #e5eaed; text-align: left; word-break: break-word; }
+.wx-table th { background: #eff4f3; color: #53616b; }
+@media (max-width: 680px) { .wx-panel { width: 100vw; } .wx-status-grid { grid-template-columns: 1fr; } }
