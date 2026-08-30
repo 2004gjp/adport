@@ -10,13 +10,13 @@ import { fileURLToPath } from "node:url";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const sourceRoot = path.resolve(here, "..");
 const chromeExecutable = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe";
+const chromeAvailable = await fs.access(chromeExecutable).then(() => true, () => false);
 
 function listen(server) { return new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", () => resolve(server.address())); }); }
 async function until(deadline, probe) { let last; while (Date.now() < deadline) { try { const value = await probe(); if (value) return value; } catch (error) { last = error; } await new Promise((resolve) => setTimeout(resolve, 50)); } throw last || new Error("等待 Chrome 测试状态超时"); }
 async function evaluate(url, expression) { return new Promise((resolve, reject) => { const ws = new WebSocket(url); ws.addEventListener("open", () => ws.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression, awaitPromise: true, returnByValue: true } }))); ws.addEventListener("message", (event) => { const message = JSON.parse(String(event.data)); if (message.id !== 1) return; ws.close(); if (message.error) reject(new Error(message.error.message)); else if (message.result?.exceptionDetails) reject(new Error(message.result.exceptionDetails.text)); else resolve(message.result?.result?.value); }); ws.addEventListener("error", reject); }); }
 
-test("真实 Chrome 内核加载精简 Agent UI，默认明确只读", { timeout: 30_000 }, async (t) => {
-  await fs.access(chromeExecutable);
+test("真实 Chrome 内核加载精简 Agent UI，默认明确只读", { timeout: 30_000, skip: !chromeAvailable }, async (t) => {
   const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "adport-wanxiang-smoke-"));
   const profileDir = path.join(tempRoot, "profile");
   const server = http.createServer((_req, res) => { res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }); res.end("<!doctype html><html><head><title>万相台测试页</title></head><body data-account-id='acct-1'><h1>数据汇总</h1></body></html>"); });

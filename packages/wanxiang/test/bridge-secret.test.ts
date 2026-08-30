@@ -1,14 +1,15 @@
 import { access, readFile, rm, stat } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadOrCreateBridgeSecret, readBridgeSecret } from '../src/index.js';
 
-const F_TEMP = 'F:\\Documents_Archive\\taobao\\.adport-tmp';
+const TEST_TEMP = os.tmpdir();
 
 describe('Browser Bridge shared secret', () => {
-  it('在明确的 F 盘目录原子创建并复用同一个密钥', async () => {
-    await access(F_TEMP);
-    const filename = path.join(F_TEMP, `bridge-secret-${process.pid}-${Date.now()}`);
+  it('在调用方指定的临时目录原子创建并复用同一个密钥', async () => {
+    await access(TEST_TEMP);
+    const filename = path.join(TEST_TEMP, `bridge-secret-${process.pid}-${Date.now()}`);
     try {
       const first = await loadOrCreateBridgeSecret(filename);
       const second = await loadOrCreateBridgeSecret(filename);
