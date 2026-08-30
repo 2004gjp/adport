@@ -86,7 +86,14 @@ export class AuditRunner {
                 createdAt: existing?.createdAt ?? now,
                 updatedAt: now,
               };
-              if (options.persist !== false) await this.store.save(finding);
+              if (options.persist !== false) {
+                const saved = await this.store.saveIfStatus(
+                  finding,
+                  ['open'],
+                  existing ? (existing.revision ?? 0) : null,
+                );
+                if (!saved) continue;
+              }
               findings.push(finding);
             }
           }

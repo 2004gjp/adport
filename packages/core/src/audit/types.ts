@@ -35,6 +35,8 @@ export interface AuditFinding {
   metrics: Partial<Record<MetricName, number>>;
   dateRange: DateRange;
   status: FindingStatus;
+  /** Monotonic storage revision used for compare-and-swap; legacy records default to 0. */
+  revision?: number;
   createdAt: string;
   updatedAt: string;
 }

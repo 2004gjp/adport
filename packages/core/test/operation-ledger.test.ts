@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { SqliteOperationLedger, type OperationRecord } from '../src/policy/ledger.js';
 
@@ -238,6 +239,147 @@ describe('SQLite Operation Ledger', () => {
     await expect(
       ledger.claimAttempt({ operationId: 'operation-2', applyRequestId: 'request-2' }),
     ).rejects.toThrow(/isolated/);
+  });
+
+  it('真实旧 schema 升级时保住跨工具、批拆单和旧 executing 所有权', async () => {
+    const legacyPath = path.join(root, 'legacy.sqlite');
+    const db = new DatabaseSync(legacyPath);
+    db.exec(`
+      CREATE TABLE operations (
+        operation_id TEXT PRIMARY KEY, pending_id TEXT NOT NULL UNIQUE, provider TEXT NOT NULL,
+        tool TEXT NOT NULL, account_id TEXT NOT NULL, target_key TEXT NOT NULL,
+        approval_hash TEXT NOT NULL, active_approval_hash TEXT, op_hash TEXT NOT NULL,
+        op_json TEXT NOT NULL, guard_json TEXT NOT NULL, preview_json TEXT NOT NULL,
+        status TEXT NOT NULL, fencing_version INTEGER NOT NULL DEFAULT 0, current_attempt_id TEXT,
+        created_at TEXT NOT NULL, expires_at TEXT NOT NULL
+      );
+      CREATE TABLE target_fences (
+        target_key TEXT PRIMARY KEY, operation_id TEXT NOT NULL, attempt_id TEXT NOT NULL,
+        reason TEXT NOT NULL, created_at TEXT NOT NULL
+      );
+    `);
+    const insertOperation = db.prepare(`INSERT INTO operations VALUES
+      (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+    const insertFence = db.prepare('INSERT INTO target_fences VALUES (?,?,?,?,?)');
+    const guard = JSON.stringify({ forcePausedCreation: true });
+    const preview = JSON.stringify({ summary: 'old', changes: [], coercions: [], budgetDeltas: [], serverValidated: false });
+    const createdAt = '2026-08-30T00:00:00.000Z';
+    const expiresAt = '2099-08-31T00:00:00.000Z';
+    const oldRows = [
+      {
+        id: 'old-google-unknown', provider: 'google', tool: 'google_set_keyword_status',
+        account: 'customers/123-456-7890', key: 'google:customers/123-456-7890:google_set_keyword_status:[["criterion_id","K1"]]',
+        status: 'unknown', payload: { ad_group_id: 'A', criterion_id: 'K1', status: 'PAUSED' },
+      },
+      {
+        id: 'old-tiktok-unknown', provider: 'tiktok', tool: 'tiktok_set_campaign_status',
+        account: 'tt-1', key: 'tiktok:tt-1:tiktok_set_campaign_status:[["campaign_ids",["c1","c2"]]]',
+        status: 'unknown', payload: { campaign_ids: ['c1', 'c2'], operation_status: 'DISABLE' },
+      },
+      {
+        id: 'old-apple-executing', provider: 'apple', tool: 'apple_set_campaign_status',
+        account: 'apple-1', key: 'apple:apple-1:apple_set_campaign_status:[["campaign_id","c1"]]',
+        status: 'executing', payload: { campaign_id: 'c1', status: 'PAUSED' },
+      },
+      {
+        id: 'old-microsoft-approved', provider: 'microsoft', tool: 'microsoft_set_campaign_status',
+        account: 'ms-1', key: 'microsoft:ms-1:microsoft_set_campaign_status:[["campaign_id","c1"]]',
+        status: 'approved', payload: { campaign_id: 'c1', status: 'Paused' },
+      },
+      {
+        id: 'old-tiktok-approved', provider: 'tiktok', tool: 'tiktok_set_campaign_status',
+        account: 'tt-2', key: 'tiktok:tt-2:tiktok_set_campaign_status:[["campaign_ids",["c1","c2"]]]',
+        status: 'approved', payload: { campaign_ids: ['c1', 'c2'], operation_status: 'DISABLE' },
+      },
+    ];
+    for (const row of oldRows) {
+      insertOperation.run(
+        row.id, `pending-${row.id}`, row.provider, row.tool, row.account, row.key,
+        `approval-${row.id}`, row.status === 'unknown' ? null : `approval-${row.id}`,
+        `hash-${row.id}`, JSON.stringify({
+          tool: row.tool, provider: row.provider, accountId: row.account, kind: 'update',
+          targetKey: row.key, payload: row.payload,
+        }), guard, preview, row.status, 1, row.status === 'executing' ? `attempt-${row.id}` : null,
+        createdAt, expiresAt,
+      );
+      if (row.status === 'unknown') {
+        insertFence.run(row.key, row.id, `attempt-${row.id}`, 'unknown', createdAt);
+      }
+    }
+    db.close();
+    const upgraded = new SqliteOperationLedger(legacyPath);
+    const newOperations = [
+      operation({
+        operationId: 'new-google', pendingId: 'pending-new-google', provider: 'google', tool: 'google_api_update',
+        accountId: '1234567890', targetKey: 'google:1234567890:criterion:K1',
+        targetKeys: ['google:1234567890:criterion:K1'], approvalHash: 'new-approval-google', opHash: 'new-hash-google',
+      }),
+      operation({
+        operationId: 'new-tiktok', pendingId: 'pending-new-tiktok', provider: 'tiktok',
+        tool: 'tiktok_set_campaign_status', accountId: 'tt-1', targetKey: 'tiktok:tt-1:campaign:c2',
+        targetKeys: ['tiktok:tt-1:campaign:c2'], approvalHash: 'new-approval-tiktok', opHash: 'new-hash-tiktok',
+      }),
+      operation({
+        operationId: 'new-apple', pendingId: 'pending-new-apple', provider: 'apple', tool: 'apple_api_update',
+        accountId: 'apple-1', targetKey: 'apple:apple-1:campaign:c1',
+        targetKeys: ['apple:apple-1:campaign:c1'], approvalHash: 'new-approval-apple', opHash: 'new-hash-apple',
+      }),
+      operation({
+        operationId: 'new-microsoft', pendingId: 'pending-new-microsoft', provider: 'microsoft',
+        tool: 'microsoft_api_update', accountId: 'ms-1', targetKey: 'microsoft:ms-1:campaign:c1',
+        targetKeys: ['microsoft:ms-1:campaign:c1'], approvalHash: 'new-approval-microsoft', opHash: 'new-hash-microsoft',
+        op: {
+          tool: 'microsoft_api_update', provider: 'microsoft', accountId: 'ms-1', kind: 'update',
+          targetKey: 'microsoft:ms-1:campaign:c1', targetKeys: ['microsoft:ms-1:campaign:c1'],
+          payload: { resource: 'Campaigns', body: { CampaignId: 'c1' } },
+        },
+      }),
+    ];
+    for (const candidate of newOperations) await upgraded.registerOperation(candidate);
+
+    const legacyClaim = await upgraded.claimAttempt({
+      operationId: 'old-tiktok-approved', applyRequestId: 'old-request-tiktok-approved',
+    });
+    await upgraded.issueWritePermit({
+      operationId: 'old-tiktok-approved',
+      attemptId: legacyClaim.attempt.attemptId,
+      fencingToken: legacyClaim.attempt.fencingToken,
+      evidence: { kind: 'provider_request_intent', observedAt: createdAt, facts: {} },
+    });
+    await upgraded.settleAttempt({
+      operationId: 'old-tiktok-approved',
+      attemptId: legacyClaim.attempt.attemptId,
+      fencingToken: legacyClaim.attempt.fencingToken,
+      result: {
+        status: 'unknown', applied: null,
+        evidence: { kind: 'provider_response', observedAt: createdAt, facts: { disconnected: true } },
+      },
+    });
+    await upgraded.registerOperation(operation({
+      operationId: 'new-tiktok-after-unknown', pendingId: 'pending-new-tiktok-after-unknown',
+      provider: 'tiktok', tool: 'tiktok_set_campaign_status', accountId: 'tt-2',
+      targetKey: 'tiktok:tt-2:campaign:c2', targetKeys: ['tiktok:tt-2:campaign:c2'],
+      approvalHash: 'new-approval-tiktok-after-unknown', opHash: 'new-hash-tiktok-after-unknown',
+      op: {
+        tool: 'tiktok_set_campaign_status', provider: 'tiktok', accountId: 'tt-2', kind: 'update',
+        targetKey: 'tiktok:tt-2:campaign:c2', targetKeys: ['tiktok:tt-2:campaign:c2'],
+        payload: { campaign_ids: ['c2'], operation_status: 'DISABLE' },
+      },
+    }));
+    await expect(upgraded.claimAttempt({
+      operationId: 'new-tiktok-after-unknown', applyRequestId: 'new-request-tiktok-after-unknown',
+    })).rejects.toThrow(/isolated/);
+
+    await expect(upgraded.claimAttempt({ operationId: 'new-google', applyRequestId: 'new-request-google' }))
+      .rejects.toThrow(/isolated/);
+    await expect(upgraded.claimAttempt({ operationId: 'new-tiktok', applyRequestId: 'new-request-tiktok' }))
+      .rejects.toThrow(/isolated/);
+    await expect(upgraded.claimAttempt({ operationId: 'new-apple', applyRequestId: 'new-request-apple' }))
+      .rejects.toThrow(/executing/);
+    await upgraded.claimAttempt({ operationId: 'new-microsoft', applyRequestId: 'new-request-microsoft' });
+    await expect(upgraded.claimAttempt({
+      operationId: 'old-microsoft-approved', applyRequestId: 'old-request-microsoft',
+    })).rejects.toThrow(/executing/);
   });
 
   it('租约过期先隔离旧执行；保存前恢复为 not_applied 后才允许重试', async () => {

@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { AppleAdsClient, formatAppleError } from '../src/client.js';
 import { createClientSecret } from '../src/jwt.js';
 import { AppleAdsProvider, UNITS_TO_MICROS } from '../src/provider.js';
+import { appleApiTargetKeys } from '../src/tools.js';
 
 const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
 const PEM = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
@@ -111,6 +112,31 @@ describe('AppleAdsClient', () => {
 });
 
 describe('AppleAdsProvider', () => {
+  it('generic 单实体写入以 path 叶实体为准，不被 body 成员 ID 覆盖', () => {
+    const updateTargets = appleApiTargetKeys('apple_api_update', 'update');
+    const deleteTargets = appleApiTargetKeys('apple_api_delete', 'remove');
+    const accountId = '40669820';
+
+    expect(updateTargets({
+      accountId,
+      payload: { path: 'location-groups/G1', body: { locationIds: ['L1', 'L2'] } },
+    })).toEqual(['apple:40669820:location_group:G1']);
+    expect(updateTargets({
+      accountId,
+      payload: { path: 'location-groups/G1', body: { name: 'renamed' } },
+    })).toEqual(['apple:40669820:location_group:G1']);
+    expect(deleteTargets({ accountId, payload: { path: 'location-groups/G1' } }))
+      .toEqual(['apple:40669820:location_group:G1']);
+    expect(updateTargets({
+      accountId,
+      payload: { path: 'location-groups/G2', body: { locationIds: ['L1', 'L2'] } },
+    })).toEqual(['apple:40669820:location_group:G2']);
+    expect(updateTargets({
+      accountId,
+      payload: { path: 'keywords/bulk-update', body: { items: [{ data: { id: 'K1' } }, { data: { id: 'K2' } }] } },
+    })).toEqual(['apple:40669820:keyword:K1', 'apple:40669820:keyword:K2']);
+  });
+
   it('maps the recommendation pause action to the guarded status tool', () => {
     const provider = new AppleAdsProvider(new AppleAdsClient(CREDS, vi.fn() as unknown as typeof fetch));
     expect(provider.standardActions().pauseCampaign?.('40669820', '542370642')).toEqual({

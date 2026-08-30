@@ -1,8 +1,19 @@
 import { describe, expect, it, vi } from 'vitest';
 import { GoogleAdsRestClient, formatGoogleAdsError, normalizeCustomerId } from '../src/client.js';
 import { GoogleAdsProvider } from '../src/provider.js';
+import { googleKeywordTargetKeys } from '../src/tools.js';
 
 type FetchCall = { url: string; init: RequestInit };
+
+it('typed keyword update/remove 与真实 Google resourceName 使用同一复合身份', () => {
+  expect(googleKeywordTargetKeys('1234567890', 'A', ['K1'])).toEqual([
+    'google:1234567890:criterion:A~K1',
+  ]);
+  expect(googleKeywordTargetKeys('1234567890', 'A', ['K2', 'K1'])).toEqual([
+    'google:1234567890:criterion:A~K1',
+    'google:1234567890:criterion:A~K2',
+  ]);
+});
 
 function fakeFetch(routes: Array<{ match: (url: string, body: string) => boolean; reply: unknown; status?: number }>) {
   const calls: FetchCall[] = [];
@@ -199,6 +210,39 @@ describe('GoogleAdsProvider writes', () => {
     expect(body.validateOnly).toBe(true);
     expect(body.operations[0]?.updateMask).toBe('amount_micros');
     expect(body.operations[0]?.update.amountMicros).toBe('12000000');
+  });
+
+  it('预览和执行都拒绝共享 campaign budget，避免按 campaign 锁分裂同一资源', async () => {
+    const sharedCampaignLookupRoute = {
+      match: (url: string) => url.includes('googleAds:search'),
+      reply: {
+        results: [{
+          campaign: { name: 'Shared Budget Campaign', status: 'ENABLED' },
+          campaignBudget: {
+            resourceName: 'customers/1234567890/campaignBudgets/42',
+            amountMicros: '10000000',
+            explicitlyShared: true,
+          },
+        }],
+      },
+    };
+    const { impl, calls } = fakeFetch([
+      tokenRoute,
+      sharedCampaignLookupRoute,
+      { match: (url) => url.includes('campaignBudgets:mutate'), reply: { results: [] } },
+    ]);
+    const provider = new GoogleAdsProvider(new GoogleAdsRestClient(CREDS, 'v25', impl));
+    const op = {
+      tool: 'google_set_budget',
+      provider: 'google',
+      accountId: '1234567890',
+      kind: 'update' as const,
+      payload: { campaign_id: '77', daily_budget_micros: 12_000_000 },
+    };
+
+    await expect(provider.previewWrite(op, { forcePausedCreation: true })).rejects.toThrow(/SHARED campaign budget/);
+    await expect(provider.applyWrite(op, { forcePausedCreation: true })).rejects.toThrow(/SHARED campaign budget/);
+    expect(calls.some((call) => call.url.includes('campaignBudgets:mutate'))).toBe(false);
   });
 
   it('applies with validateOnly=false', async () => {

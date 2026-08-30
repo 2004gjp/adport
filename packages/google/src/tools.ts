@@ -1,9 +1,22 @@
-import { defineTool, guardedWriteTool, type AnyToolDefinition } from '@adport/core';
+import { defaultTargetKeys, defineTool, guardedWriteTool, type AnyToolDefinition, type WriteKind } from '@adport/core';
 import { z } from 'zod';
 import type { GoogleAdsProvider } from './provider.js';
 
 const statusSchema = z.enum(['ENABLED', 'PAUSED']);
 const matchTypeSchema = z.enum(['EXACT', 'PHRASE', 'BROAD']);
+
+function googleApiTargets(tool: string, kind: WriteKind) {
+  return ({ accountId, payload }: { accountId: string; payload: Record<string, unknown> }) => defaultTargetKeys({
+    provider: 'google', tool, accountId, kind, payload,
+    ...(typeof payload.service === 'string' ? { resourceHint: payload.service } : {}),
+  });
+}
+
+export function googleKeywordTargetKeys(accountId: string, adGroupId: string, criterionIds: string[]): string[] {
+  return [...new Set(criterionIds)].sort().map(
+    (criterionId) => `google:${accountId}:criterion:${adGroupId}~${criterionId}`,
+  );
+}
 
 export function googleTools(provider: GoogleAdsProvider): AnyToolDefinition[] {
   return [
@@ -53,7 +66,7 @@ export function googleTools(provider: GoogleAdsProvider): AnyToolDefinition[] {
     guardedWriteTool({
       name: 'google_set_budget',
       namespace: 'google',
-      description: "Change a campaign's daily budget. The preview warns when the budget is shared across campaigns.",
+      description: "Change a campaign's non-shared daily budget. Shared campaign budgets are rejected.",
       provider: 'google',
       kind: 'update',
       payload: z.object({ campaign_id: z.string(), daily_budget_micros: z.number().int().positive() }),
@@ -114,6 +127,7 @@ export function googleTools(provider: GoogleAdsProvider): AnyToolDefinition[] {
       description: 'Add keywords (or negative keywords) to an ad group.',
       provider: 'google',
       kind: 'create',
+      targetKey: ({ accountId }) => [`google:${accountId}:create:criterion`],
       payload: z.object({
         ad_group_id: z.string(),
         keywords: z.array(z.object({ text: z.string().min(1), match_type: matchTypeSchema })).min(1),
@@ -126,6 +140,11 @@ export function googleTools(provider: GoogleAdsProvider): AnyToolDefinition[] {
       description: 'Enable or pause a keyword criterion.',
       provider: 'google',
       kind: 'update',
+      targetKey: ({ accountId, payload }) => googleKeywordTargetKeys(
+        accountId,
+        String(payload.ad_group_id),
+        [String(payload.criterion_id)],
+      ),
       payload: z.object({ ad_group_id: z.string(), criterion_id: z.string(), status: statusSchema }),
     }),
     guardedWriteTool({
@@ -134,6 +153,11 @@ export function googleTools(provider: GoogleAdsProvider): AnyToolDefinition[] {
       description: 'PERMANENTLY remove keyword criteria from an ad group. Prefer google_set_keyword_status to pause.',
       provider: 'google',
       kind: 'remove',
+      targetKey: ({ accountId, payload }) => googleKeywordTargetKeys(
+        accountId,
+        String(payload.ad_group_id),
+        Array.isArray(payload.criterion_ids) ? payload.criterion_ids.map(String) : [],
+      ),
       destructive: true,
       payload: z.object({ ad_group_id: z.string(), criterion_ids: z.array(z.string()).min(1) }),
     }),
@@ -159,6 +183,7 @@ export function googleTools(provider: GoogleAdsProvider): AnyToolDefinition[] {
         'Create resources through any Google Ads v25 mutate service using API-shaped create objects. Campaign status is forced to PAUSED and campaign-budget amounts are policy-checked.',
       provider: 'google',
       kind: 'create',
+      targetKey: googleApiTargets('google_api_create', 'create'),
       payload: z.object({
         service: z.string().min(2).describe('REST mutate service, e.g. adGroupAds, assets, campaignCriteria'),
         creates: z.array(z.record(z.string(), z.unknown())).min(1).max(100),
@@ -171,6 +196,7 @@ export function googleTools(provider: GoogleAdsProvider): AnyToolDefinition[] {
         'Update non-budget resources through any Google Ads v25 mutate service. Budget updates must use google_set_budget.',
       provider: 'google',
       kind: 'update',
+      targetKey: googleApiTargets('google_api_update', 'update'),
       payload: z.object({
         service: z.string().min(2),
         updates: z.array(z.object({
@@ -185,6 +211,7 @@ export function googleTools(provider: GoogleAdsProvider): AnyToolDefinition[] {
       description: 'Permanently remove resources through any Google Ads v25 mutate service.',
       provider: 'google',
       kind: 'remove',
+      targetKey: googleApiTargets('google_api_remove', 'remove'),
       destructive: true,
       payload: z.object({
         service: z.string().min(2),

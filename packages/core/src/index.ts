@@ -76,7 +76,7 @@ export {
   type ToolAnnotations,
   type ToolContext,
 } from './tools/registry.js';
-export { guardedWriteTool } from './tools/write.js';
+export { defaultTargetKeys, guardedWriteTool } from './tools/write.js';
 export { builtinTools } from './tools/builtin.js';
 export { MockProvider, mockTools } from './testing/mock-provider.js';
 export {

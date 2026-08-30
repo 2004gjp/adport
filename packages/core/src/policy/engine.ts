@@ -63,15 +63,35 @@ export function hashOperation(op: WriteOperation): string {
     accountId: op.accountId,
     kind: op.kind,
     targetKey: op.targetKey,
+    targetKeys: op.targetKeys,
     payload: op.payload,
   });
   return createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
 }
 
+function normalizeWriteOperation(providerId: string, op: WriteOperation): WriteOperation {
+  const fallback = op.targetKey ?? `${providerId}:${op.accountId}:${op.tool}`;
+  const targetKeys = [...new Set(op.targetKeys?.length ? op.targetKeys : [fallback])].sort();
+  return {
+    ...op,
+    targetKey: op.targetKey ?? targetKeys[0]!,
+    targetKeys,
+  };
+}
+
 /** Hash the exact user-approved execution contract, including policy coercions and observed preview facts. */
 export function hashApproval(op: WriteOperation, guard: WriteGuard, preview: WritePreview): string {
+  const approvedOperation = {
+    tool: op.tool,
+    provider: op.provider,
+    accountId: op.accountId,
+    kind: op.kind,
+    targetKey: op.targetKey,
+    targetKeys: op.targetKeys,
+    payload: op.payload,
+  };
   return createHash('sha256')
-    .update(JSON.stringify(canonicalize({ op, guard, preview })))
+    .update(JSON.stringify(canonicalize({ op: approvedOperation, guard, preview })))
     .digest('hex');
 }
 
@@ -137,6 +157,7 @@ export class PolicyEngine {
   }
 
   async validate(provider: AdProvider, op: WriteOperation): Promise<ValidationOutcome> {
+    op = normalizeWriteOperation(provider.id, op);
     await this.projectExecutionResults();
     await this.pending.sweep(); // opportunistic cleanup of expired entries
     await this.checkStaticPolicy(op);
@@ -162,13 +183,17 @@ export class PolicyEngine {
       createdAt: new Date(now).toISOString(),
       expiresAt,
     });
+    const targetKeys = [...new Set(op.targetKeys?.length
+      ? op.targetKeys
+      : [op.targetKey ?? `${provider.id}:${op.accountId}:${op.tool}`])].sort();
     const registered = await this.ledger.registerOperation({
       operationId,
       pendingId: id,
       provider: provider.id,
       tool: op.tool,
       accountId: op.accountId,
-      targetKey: op.targetKey ?? `${provider.id}:${op.accountId}:${op.tool}`,
+      targetKey: op.targetKey ?? targetKeys[0]!,
+      targetKeys,
       approvalHash,
       opHash,
       op,
@@ -205,11 +230,15 @@ export class PolicyEngine {
     pendingId: string,
     request: ApplyRequest = { applyRequestId: `legacy:${pendingId}` },
   ): Promise<ApplyOutcome> {
+    op = normalizeWriteOperation(provider.id, op);
     await this.projectExecutionResults();
     const replay = await this.ledger.findByApplyRequest(request.applyRequestId);
     if (replay) {
       if (
-        replay.operation.pendingId !== pendingId ||
+        // Hosted retention may remove the consumed approval token while the
+        // durable operation/attempt remains. In that state the request id,
+        // provider and frozen operation hash are the authoritative binding.
+        (replay.operation.pendingId !== '' && replay.operation.pendingId !== pendingId) ||
         replay.operation.provider !== provider.id ||
         replay.operation.opHash !== hashOperation(op)
       ) {

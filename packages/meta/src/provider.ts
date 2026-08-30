@@ -76,6 +76,10 @@ interface WritePlan {
 export class MetaAdsProvider implements AdProvider {
   readonly id = 'meta';
 
+  canonicalAccountId(accountId: string): string {
+    return normalizeAccountId(accountId);
+  }
+
   constructor(private readonly client: MetaGraphClient) {}
 
   capabilities(): ProviderCapabilities {

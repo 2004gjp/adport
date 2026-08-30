@@ -310,6 +310,7 @@ export type Database = {
           id: string
           organization_id: string
           provider: string
+          revision: number
           severity: string
           status: string
           updated_at: string
@@ -320,6 +321,7 @@ export type Database = {
           id: string
           organization_id: string
           provider: string
+          revision?: number
           severity: string
           status: string
           updated_at?: string
@@ -330,6 +332,7 @@ export type Database = {
           id?: string
           organization_id?: string
           provider?: string
+          revision?: number
           severity?: string
           status?: string
           updated_at?: string
@@ -488,6 +491,7 @@ export type Database = {
           guard: Json
           status: string
           target_key: string
+          target_keys: string[]
           tool: string
         }
         Insert: {
@@ -508,6 +512,7 @@ export type Database = {
           guard: Json
           status: string
           target_key: string
+          target_keys: string[]
           tool: string
         }
         Update: {
@@ -528,6 +533,7 @@ export type Database = {
           guard?: Json
           status?: string
           target_key?: string
+          target_keys?: string[]
           tool?: string
         }
         Relationships: [

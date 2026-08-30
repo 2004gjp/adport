@@ -23,6 +23,7 @@ interface OperationRow {
   tool: string;
   accountId: string;
   targetKey: string;
+  targetKeys: string[];
   approvalHash: string;
   operationHash: string;
   operation: OperationRecord['op'];
@@ -50,6 +51,28 @@ interface AttemptRow {
   settledAt: Date | null;
 }
 
+function legacyAccountFenceKey(provider: string, accountId: string): string {
+  const trimmed = accountId.trim();
+  const canonical = provider === 'google'
+    ? trimmed.replace(/^customers\//i, '').replace(/-/g, '')
+    : provider === 'meta'
+      ? trimmed.replace(/^act_/i, '')
+      : trimmed;
+  return `__legacy_account__:${provider}:${canonical}`;
+}
+
+function unknownFenceKeys(row: {
+  provider: string;
+  accountId: string;
+  operation: OperationRecord['op'];
+  targetKeys: string[];
+}): string[] {
+  return [...new Set([
+    ...row.targetKeys,
+    ...(!row.operation.targetKeys?.length ? [legacyAccountFenceKey(row.provider, row.accountId)] : []),
+  ])];
+}
+
 function operationFromRow(row: OperationRow): OperationRecord {
   return {
     operationId: row.operationId,
@@ -58,6 +81,7 @@ function operationFromRow(row: OperationRow): OperationRecord {
     tool: row.tool,
     accountId: row.accountId,
     targetKey: row.targetKey,
+    targetKeys: row.targetKeys,
     approvalHash: row.approvalHash,
     opHash: row.operationHash,
     op: row.operation,
@@ -92,6 +116,7 @@ export class PostgresOperationLedger implements OperationLedger {
 
   async registerOperation(operation: OperationRecord): Promise<OperationRecord> {
     return db().begin(async (sql) => {
+      const targetKeys = operation.targetKeys?.length ? [...new Set(operation.targetKeys)].sort() : [operation.targetKey];
       await sql`
         update public.operation_ledger set active_approval_hash=null
         where organization_id=${this.principal.organizationId}
@@ -100,12 +125,12 @@ export class PostgresOperationLedger implements OperationLedger {
       `;
       const rows = await sql<OperationRow[]>`
         insert into public.operation_ledger
-          (operation_id, organization_id, pending_id, provider, tool, account_id, target_key,
+          (operation_id, organization_id, pending_id, provider, tool, account_id, target_key, target_keys,
            approval_hash, active_approval_hash, operation_hash, operation, guard, preview,
            status, created_at, expires_at)
         values
           (${operation.operationId}, ${this.principal.organizationId}, ${operation.pendingId},
-           ${operation.provider}, ${operation.tool}, ${operation.accountId}, ${operation.targetKey},
+           ${operation.provider}, ${operation.tool}, ${operation.accountId}, ${operation.targetKey}, ${targetKeys},
            ${operation.approvalHash}, ${operation.approvalHash}, ${operation.opHash},
            ${sql.json(operation.op as never)}, ${sql.json(operation.guard as never)},
            ${sql.json(operation.preview as never)}, 'approved', ${operation.createdAt}, ${operation.expiresAt})
@@ -143,7 +168,7 @@ export class PostgresOperationLedger implements OperationLedger {
     const rows = where === 'request'
       ? await db()<Array<AttemptRow & OperationRow>>`
           select attempt.*, operation.pending_id, operation.provider, operation.tool, operation.account_id,
-            operation.target_key, operation.approval_hash, operation.operation_hash, operation.operation,
+            operation.target_key, operation.target_keys, operation.approval_hash, operation.operation_hash, operation.operation,
             operation.guard, operation.preview,
             operation.status as operation_status, operation.fencing_version, operation.current_attempt_id,
             operation.created_at as operation_created_at, operation.expires_at
@@ -157,7 +182,7 @@ export class PostgresOperationLedger implements OperationLedger {
         `
       : await db()<Array<AttemptRow & OperationRow>>`
           select attempt.*, operation.pending_id, operation.provider, operation.tool, operation.account_id,
-            operation.target_key, operation.approval_hash, operation.operation_hash, operation.operation,
+            operation.target_key, operation.target_keys, operation.approval_hash, operation.operation_hash, operation.operation,
             operation.guard, operation.preview,
             operation.status as operation_status, operation.fencing_version, operation.current_attempt_id,
             operation.created_at as operation_created_at, operation.expires_at
@@ -259,16 +284,25 @@ export class PostgresOperationLedger implements OperationLedger {
       if (!operation) throw new AdportError('PENDING_NOT_FOUND', `Operation not found: ${input.operationId}`);
       await sql`select pg_advisory_xact_lock(hashtextextended(${JSON.stringify([
         this.principal.organizationId,
-        'target',
-        operation.targetKey,
+        'legacy-account',
+        legacyAccountFenceKey(operation.provider, operation.accountId),
       ])}, 0))`;
+      for (const targetKey of [...operation.targetKeys].sort()) {
+        await sql`select pg_advisory_xact_lock(hashtextextended(${JSON.stringify([
+          this.principal.organizationId,
+          'target',
+          targetKey,
+        ])}, 0))`;
+      }
       const now = input.now ?? new Date();
       if (operation.expiresAt <= now) {
         throw new AdportError('PENDING_EXPIRED', `Operation ${input.operationId} approval has expired.`);
       }
       const fences = await sql<Array<{ targetKey: string }>>`
         select target_key from public.operation_target_fences
-        where organization_id=${this.principal.organizationId} and target_key=${operation.targetKey}
+        where organization_id=${this.principal.organizationId}
+          and (target_key=any(${operation.targetKeys})
+            or target_key=${legacyAccountFenceKey(operation.provider, operation.accountId)})
       `;
       if (fences.length) {
         throw new AdportError('POLICY_VIOLATION', 'Target is isolated after an UNKNOWN result; reconcile it first.');
@@ -276,7 +310,15 @@ export class PostgresOperationLedger implements OperationLedger {
       const targetOwners = await sql<Array<{ operationId: string }>>`
         select operation_id from public.operation_ledger
         where organization_id=${this.principal.organizationId}
-          and target_key=${operation.targetKey} and operation_id<>${input.operationId}
+          and (target_keys && ${operation.targetKeys}
+            or ((${!operation.operation.targetKeys?.length} or not (operation ? 'targetKeys')) and
+              '__legacy_account__:' || provider || ':' ||
+                case
+                  when provider='google' then replace(regexp_replace(account_id, '^customers/', '', 'i'), '-', '')
+                  when provider='meta' then regexp_replace(account_id, '^act_', '', 'i')
+                  else btrim(account_id)
+                end = ${legacyAccountFenceKey(operation.provider, operation.accountId)}))
+          and operation_id<>${input.operationId}
           and status='executing'
         limit 1
       `;
@@ -379,11 +421,15 @@ export class PostgresOperationLedger implements OperationLedger {
         operationStatus: string;
         operationFencingVersion: number;
         currentAttemptId: string;
+        provider: string;
+        accountId: string;
+        operation: OperationRecord['op'];
         targetKey: string;
+        targetKeys: string[];
       }>>`
         select attempt.*, operation.status as operation_status,
           operation.fencing_version as operation_fencing_version, operation.current_attempt_id,
-          operation.target_key
+          operation.provider, operation.account_id, operation.operation, operation.target_key, operation.target_keys
         from public.operation_attempts attempt
         join public.operation_ledger operation
           on operation.operation_id=attempt.operation_id
@@ -403,13 +449,28 @@ export class PostgresOperationLedger implements OperationLedger {
       }
       await sql`select pg_advisory_xact_lock(hashtextextended(${JSON.stringify([
         this.principal.organizationId,
-        'target',
-        row.targetKey,
+        'legacy-account',
+        legacyAccountFenceKey(row.provider, row.accountId),
       ])}, 0))`;
+      for (const targetKey of [...row.targetKeys].sort()) {
+        await sql`select pg_advisory_xact_lock(hashtextextended(${JSON.stringify([
+          this.principal.organizationId,
+          'target',
+          targetKey,
+        ])}, 0))`;
+      }
       const targetOwners = await sql<Array<{ operationId: string }>>`
         select operation_id from public.operation_ledger
         where organization_id=${this.principal.organizationId}
-          and target_key=${row.targetKey} and operation_id<>${input.operationId}
+          and (target_keys && ${row.targetKeys}
+            or ((${!row.operation.targetKeys?.length} or not (operation ? 'targetKeys')) and
+              '__legacy_account__:' || provider || ':' ||
+                case
+                  when provider='google' then replace(regexp_replace(account_id, '^customers/', '', 'i'), '-', '')
+                  when provider='meta' then regexp_replace(account_id, '^act_', '', 'i')
+                  else btrim(account_id)
+                end = ${legacyAccountFenceKey(row.provider, row.accountId)}))
+          and operation_id<>${input.operationId}
           and status='executing'
         limit 1
       `;
@@ -471,9 +532,18 @@ export class PostgresOperationLedger implements OperationLedger {
   }): Promise<AttemptRecord> {
     assertExecutionEvidence(input.result.evidence);
     return db().begin(async (sql) => {
-      const rows = await sql<Array<AttemptRow & { operationFencingVersion: number; currentAttemptId: string; targetKey: string }>>`
+      const rows = await sql<Array<AttemptRow & {
+        operationFencingVersion: number;
+        currentAttemptId: string;
+        provider: string;
+        accountId: string;
+        operation: OperationRecord['op'];
+        targetKey: string;
+        targetKeys: string[];
+      }>>`
         select attempt.*, operation.fencing_version as operation_fencing_version,
-          operation.current_attempt_id, operation.target_key
+          operation.current_attempt_id, operation.provider, operation.account_id, operation.operation,
+          operation.target_key, operation.target_keys
         from public.operation_attempts attempt
         join public.operation_ledger operation
           on operation.operation_id=attempt.operation_id
@@ -511,12 +581,14 @@ export class PostgresOperationLedger implements OperationLedger {
           and current_attempt_id=${input.attemptId}
       `;
       if (input.result.status === 'unknown') {
-        await sql`
-          insert into public.operation_target_fences
-            (organization_id,target_key,operation_id,attempt_id,reason,created_at)
-          values (${this.principal.organizationId},${row.targetKey},${input.operationId},${input.attemptId},'unknown',${now})
-          on conflict (organization_id,target_key) do nothing
-        `;
+        for (const targetKey of unknownFenceKeys(row)) {
+          await sql`
+            insert into public.operation_target_fences
+              (organization_id,target_key,operation_id,attempt_id,reason,created_at)
+            values (${this.principal.organizationId},${targetKey},${input.operationId},${input.attemptId},'unknown',${now})
+            on conflict (organization_id,target_key) do nothing
+          `;
+        }
       }
       await sql`
         insert into public.operation_events
@@ -542,7 +614,7 @@ export class PostgresOperationLedger implements OperationLedger {
       operationCreatedAt: Date;
     }>>`
       select attempt.*, operation.pending_id, operation.provider, operation.tool, operation.account_id,
-        operation.target_key, operation.approval_hash, operation.operation_hash, operation.operation,
+        operation.target_key, operation.target_keys, operation.approval_hash, operation.operation_hash, operation.operation,
         operation.guard, operation.preview, operation.status as operation_status,
         operation.fencing_version, operation.current_attempt_id,
         operation.created_at as operation_created_at, operation.expires_at
@@ -595,8 +667,16 @@ export class PostgresOperationLedger implements OperationLedger {
 
   async recoverExpiredAttempts(now = new Date()): Promise<AttemptRecord[]> {
     return db().begin(async (sql) => {
-      const rows = await sql<Array<AttemptRow & { targetKey: string; crossedWriteBoundary: boolean }>>`
-        select attempt.*, operation.target_key, exists(
+      const rows = await sql<Array<AttemptRow & {
+        provider: string;
+        accountId: string;
+        operation: OperationRecord['op'];
+        targetKey: string;
+        targetKeys: string[];
+        crossedWriteBoundary: boolean;
+      }>>`
+        select attempt.*, operation.provider, operation.account_id, operation.operation,
+          operation.target_key, operation.target_keys, exists(
           select 1 from public.operation_write_permits permit where permit.attempt_id=attempt.attempt_id
         ) as crossed_write_boundary
         from public.operation_attempts attempt
@@ -633,12 +713,14 @@ export class PostgresOperationLedger implements OperationLedger {
             and current_attempt_id=${row.attemptId} and status='executing'
         `;
         if (status === 'unknown') {
-          await sql`
-            insert into public.operation_target_fences
-              (organization_id,target_key,operation_id,attempt_id,reason,created_at)
-            values (${this.principal.organizationId},${row.targetKey},${row.operationId},${row.attemptId},'unknown',${now})
-            on conflict (organization_id,target_key) do nothing
-          `;
+          for (const targetKey of unknownFenceKeys(row)) {
+            await sql`
+              insert into public.operation_target_fences
+                (organization_id,target_key,operation_id,attempt_id,reason,created_at)
+              values (${this.principal.organizationId},${targetKey},${row.operationId},${row.attemptId},'unknown',${now})
+              on conflict (organization_id,target_key) do nothing
+            `;
+          }
         }
         await sql`
           insert into public.operation_events

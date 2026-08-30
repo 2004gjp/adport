@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { MicrosoftAdsClient, SANDBOX_DEVELOPER_TOKEN, formatMicrosoftError } from '../src/client.js';
 import { parseCsv } from '../src/csv.js';
 import { MicrosoftAdsProvider, UNITS_TO_MICROS } from '../src/provider.js';
+import { microsoftApiTargetKeys } from '../src/tools.js';
 
 type FetchCall = { url: string; init: RequestInit };
 
@@ -305,5 +306,25 @@ describe('MicrosoftAdsProvider', () => {
     expect(calls.some((item) => item.init.method === 'DELETE')).toBe(false);
     await provider.applyWrite(op, { forcePausedCreation: true });
     expect(calls.some((item) => item.init.method === 'DELETE')).toBe(true);
+  });
+
+  it('generic update 与 delete 对同一 AdGroup/Keyword 生成相同叶实体键', () => {
+    expect(microsoftApiTargetKeys({
+      tool: 'microsoft_api_update', kind: 'update', accountId: '777',
+      payload: {
+        resource: 'AdGroups',
+        body: { CampaignId: 'C1', AdGroups: [{ Id: 'G1', Status: 'Paused' }] },
+      },
+    })).toEqual(microsoftApiTargetKeys({
+      tool: 'microsoft_api_delete', kind: 'remove', accountId: '777',
+      payload: { resource: 'AdGroups', body: { CampaignId: 'C1', AdGroupIds: ['G1'] } },
+    }));
+    expect(microsoftApiTargetKeys({
+      tool: 'microsoft_api_update', kind: 'update', accountId: '777',
+      payload: {
+        resource: 'Keywords',
+        body: { AdGroupId: 'G1', Keywords: [{ Id: 'K1', Status: 'Paused' }] },
+      },
+    })).toEqual(['microsoft:777:keyword:K1']);
   });
 });

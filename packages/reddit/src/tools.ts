@@ -1,6 +1,12 @@
-import { defineTool, guardedWriteTool, type AnyToolDefinition } from '@adport/core';
+import { defaultTargetKeys, defineTool, guardedWriteTool, type AnyToolDefinition, type WriteKind } from '@adport/core';
 import { z } from 'zod';
 import type { RedditAdsProvider } from './provider.js';
+
+function redditApiTargets(tool: string, kind: WriteKind) {
+  return ({ accountId, payload }: { accountId: string; payload: Record<string, unknown> }) => defaultTargetKeys({
+    provider: 'reddit', tool, accountId, kind, payload,
+  });
+}
 
 const status = z.enum(['ACTIVE', 'PAUSED']);
 
@@ -82,18 +88,21 @@ export function redditTools(provider: RedditAdsProvider): AnyToolDefinition[] {
       name: 'reddit_api_create', namespace: 'reddit',
       description: 'Create via an account-scoped Reddit Ads API v3 endpoint. Campaign status is forced PAUSED and native micros fields are policy-checked.',
       provider: 'reddit', kind: 'create',
+      targetKey: redditApiTargets('reddit_api_create', 'create'),
       payload: z.object({ path: z.string().min(3), body: z.record(z.string(), z.unknown()) }),
     }),
     guardedWriteTool({
       name: 'reddit_api_update', namespace: 'reddit',
       description: 'PATCH non-budget fields on a Reddit Ads API v3 resource after verifying ad-account ownership.',
       provider: 'reddit', kind: 'update',
+      targetKey: redditApiTargets('reddit_api_update', 'update'),
       payload: z.object({ path: z.string().min(3), body: z.record(z.string(), z.unknown()) }),
     }),
     guardedWriteTool({
       name: 'reddit_api_delete', namespace: 'reddit',
       description: 'Permanently DELETE a Reddit Ads API v3 resource after verifying ad-account ownership.',
       provider: 'reddit', kind: 'remove', destructive: true,
+      targetKey: redditApiTargets('reddit_api_delete', 'remove'),
       payload: z.object({ path: z.string().min(3) }),
     }),
   ];

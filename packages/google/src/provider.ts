@@ -43,6 +43,11 @@ interface WritePlan {
 
 export class GoogleAdsProvider implements AdProvider {
   readonly id = 'google';
+
+  canonicalAccountId(accountId: string): string {
+    return normalizeCustomerId(accountId);
+  }
+
   private readonly discoveredLoginCustomerIds = new Map<string, string>();
 
   constructor(private readonly client: GoogleAdsRestClient) {}
@@ -480,12 +485,16 @@ export class GoogleAdsProvider implements AdProvider {
     payload: { campaign_id: string; daily_budget_micros: number },
   ): Promise<WritePlan> {
     const current = await this.lookupCampaign(cid, payload.campaign_id);
+    if (current.budgetShared) {
+      throw new AdportError(
+        'PROVIDER_ERROR',
+        `google: campaign "${current.name}" uses a SHARED campaign budget (${current.budgetResource}) — ` +
+          'google_set_budget cannot safely lock or isolate that shared resource by campaign.',
+      );
+    }
     const changes = [
       `~ campaign_budget ${current.budgetResource} amount ${current.budgetMicros} → ${payload.daily_budget_micros}`,
     ];
-    if (current.budgetShared) {
-      changes.push('! this budget is SHARED — the change affects every campaign using it');
-    }
     return {
       summary: `Change "${current.name}" daily budget ${current.budgetMicros} → ${payload.daily_budget_micros} micros`,
       changes,

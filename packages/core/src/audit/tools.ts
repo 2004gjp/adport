@@ -33,7 +33,15 @@ async function projectFindingExecutions(store: FindingsRepository, engine: Polic
       resultStatus: result.status,
     };
     if (status !== finding.status || JSON.stringify(execution) !== JSON.stringify(finding.execution)) {
-      await store.save({ ...finding, status, execution, updatedAt: new Date().toISOString() });
+      const expectedStatuses = result.status === 'succeeded'
+        ? (['open', 'dismissed', 'applied'] as const)
+        : result.status === 'unknown'
+          ? (['open', 'dismissed', 'manual_review'] as const)
+          : ([finding.status] as const);
+      await store.mergeExecution(
+        { ...finding, status, execution, updatedAt: new Date().toISOString() },
+        expectedStatuses,
+      );
     }
   }
 }
@@ -190,12 +198,20 @@ export function auditTools(): AnyToolDefinition[] {
             ? 'manual_review'
             : finding.status;
         if (execution || status !== finding.status) {
-          await store.save({
-            ...finding,
-            status,
-            ...(execution ? { execution } : {}),
-            updatedAt: new Date().toISOString(),
-          });
+          const expectedStatuses = result.status === 'succeeded'
+            ? (['open', 'dismissed', 'applied'] as const)
+            : result.status === 'unknown'
+              ? (['open', 'dismissed', 'manual_review'] as const)
+              : ([finding.status] as const);
+          await store.mergeExecution(
+            {
+              ...finding,
+              status,
+              ...(execution ? { execution } : {}),
+              updatedAt: new Date().toISOString(),
+            },
+            expectedStatuses,
+          );
         }
         return { finding_id: finding.id, action: finding.proposedAction, result };
       },

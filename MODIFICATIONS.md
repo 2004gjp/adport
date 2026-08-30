@@ -32,3 +32,23 @@ or real-account operation is changed in PR0.
   duplicate approvals, and added fresh-preview conflict detection before every attempt.
 - Added target-scoped execution ownership, retryable ledger-to-audit projection,
   finding-bound terminal replay, and retention-safe UNKNOWN fences.
+- Added multi-target atomic ownership for overlapping batches and canonical
+  typed/generic entity keys so alternate tools cannot bypass UNKNOWN fences.
+- Added an upgrade-only provider/account quarantine for legacy UNKNOWN fences
+  and legacy executing owners whose old keys cannot be safely split into leaf
+  entities; new operations continue to fence only canonical leaf targets.
+- Added explicit canonical target builders for every generic mutation surface,
+  including Google criteria and Apple bulk-keyword paths.
+- Bound Apple single-entity API updates/deletes to the path leaf so member-ID
+  arrays cannot split ownership or bypass UNKNOWN fences.
+- Rejected Google shared campaign-budget writes until operation identity can
+  be bound to the actual shared budget resource rather than one campaign.
+- Added CAS-protected finding transitions in both the local file store and
+  Postgres so stale audit refreshes cannot reopen terminal recommendations.
+- Replaced millisecond timestamps as finding CAS tokens with an independent
+  monotonic revision, including a forward-only Postgres migration.
+- Made local finding publication crash-safe and reader-safe with a synced
+  same-directory temporary file followed by atomic replacement, plus a
+  Windows-safe reader gate while a writer owns the file.
+- Preserved settled apply-request replay after hosted retention removes the
+  consumed pending token, without reopening Provider execution.

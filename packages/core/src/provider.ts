@@ -19,6 +19,8 @@ export interface WriteOperation {
   kind: WriteKind;
   /** Stable provider/account/entity/field scope used for target-scoped fencing. */
   targetKey?: string;
+  /** Every independently fenced target. Batch operations must list each entity separately. */
+  targetKeys?: string[];
   payload: Record<string, unknown>;
 }
 
@@ -142,6 +144,8 @@ export interface StandardActions {
 
 export interface AdProvider {
   readonly id: string;
+  /** Canonical account identity used by approval hashes and target fences. */
+  canonicalAccountId?(accountId: string): string;
   capabilities(): ProviderCapabilities;
   listAccounts(): Promise<Account[]>;
   report(query: NormalizedQuery): Promise<Report>;

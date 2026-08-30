@@ -26,6 +26,7 @@ export interface OperationRecord {
   tool: string;
   accountId: string;
   targetKey: string;
+  targetKeys?: string[];
   approvalHash: string;
   opHash: string;
   op: WriteOperation;
@@ -114,18 +115,62 @@ export interface OperationLedger {
 
 type SqlRow = Record<string, unknown>;
 
+function canonicalLegacyAccountId(provider: string, accountId: string): string {
+  const trimmed = accountId.trim();
+  if (provider === 'google') return trimmed.replace(/^customers\//i, '').replace(/-/g, '');
+  if (provider === 'meta') return trimmed.replace(/^act_/i, '');
+  return trimmed;
+}
+
+function legacyAccountFenceKey(provider: string, accountId: string): string {
+  return `__legacy_account__:${provider}:${canonicalLegacyAccountId(provider, accountId)}`;
+}
+
+function hasLegacyAccountConflict(
+  db: DatabaseSyncHandle,
+  operation: Pick<OperationRecord, 'operationId' | 'provider' | 'accountId' | 'op'>,
+): boolean {
+  const owners = db.prepare(`SELECT operation_id,provider,account_id,op_json FROM operations
+    WHERE operation_id<>? AND status='executing'`).all(
+    operation.operationId,
+  ) as SqlRow[];
+  const accountFence = legacyAccountFenceKey(operation.provider, operation.accountId);
+  const candidateIsLegacy = !operation.op.targetKeys?.length;
+  return owners.some((owner) => {
+    if (legacyAccountFenceKey(String(owner.provider), String(owner.account_id)) !== accountFence) return false;
+    const ownerOp = parse<WriteOperation>(owner.op_json);
+    return candidateIsLegacy || !ownerOp.targetKeys?.length;
+  });
+}
+
 function parse<T>(value: unknown): T {
   return JSON.parse(String(value)) as T;
 }
 
+function targetKeysFromRow(row: SqlRow): string[] {
+  const parsed = row.target_keys_json ? parse<string[]>(row.target_keys_json) : [];
+  return parsed.length ? parsed : [String(row.target_key)];
+}
+
+function unknownFenceKeysFromRow(row: SqlRow): string[] {
+  const keys = targetKeysFromRow(row);
+  const operation = parse<WriteOperation>(row.op_json);
+  if (!operation.targetKeys?.length) {
+    keys.push(legacyAccountFenceKey(String(row.provider), String(row.account_id)));
+  }
+  return [...new Set(keys)];
+}
+
 function operationFromRow(row: SqlRow): OperationRecord {
+  const targetKey = String(row.target_key);
   return {
     operationId: String(row.operation_id),
     pendingId: String(row.pending_id),
     provider: String(row.provider),
     tool: String(row.tool),
     accountId: String(row.account_id),
-    targetKey: String(row.target_key),
+    targetKey,
+    targetKeys: targetKeysFromRow(row),
     approvalHash: String(row.approval_hash),
     opHash: String(row.op_hash),
     op: parse<WriteOperation>(row.op_json),
@@ -178,6 +223,7 @@ export class SqliteOperationLedger implements OperationLedger {
         tool TEXT NOT NULL,
         account_id TEXT NOT NULL,
         target_key TEXT NOT NULL,
+        target_keys_json TEXT NOT NULL DEFAULT '[]',
         approval_hash TEXT NOT NULL,
         active_approval_hash TEXT,
         op_hash TEXT NOT NULL,
@@ -243,6 +289,28 @@ export class SqliteOperationLedger implements OperationLedger {
       db.exec('ALTER TABLE operations ADD COLUMN guard_json TEXT');
       db.exec(`UPDATE operations SET guard_json='{"forcePausedCreation":false}' WHERE guard_json IS NULL`);
     }
+    if (!operationColumns.includes('target_keys_json')) {
+      db.exec("ALTER TABLE operations ADD COLUMN target_keys_json TEXT NOT NULL DEFAULT '[]'");
+      db.exec('UPDATE operations SET target_keys_json=json_array(target_key)');
+    }
+    // Pre-multi-target UNKNOWN rows cannot be mapped safely across renamed tools
+    // or batch/singleton shapes. Quarantine only their provider/account until a
+    // human reconciliation clears the legacy fence.
+    const legacyFences = db.prepare(`SELECT DISTINCT operations.provider, operations.account_id,
+        target_fences.operation_id, target_fences.attempt_id, target_fences.reason, target_fences.created_at
+      FROM target_fences JOIN operations USING(operation_id)
+      WHERE json_type(operations.op_json, '$.targetKeys') IS NULL`).all() as SqlRow[];
+    const insertLegacyFence = db.prepare(`INSERT OR IGNORE INTO target_fences
+      (target_key,operation_id,attempt_id,reason,created_at) VALUES (?,?,?,?,?)`);
+    for (const fence of legacyFences) {
+      insertLegacyFence.run(
+        legacyAccountFenceKey(String(fence.provider), String(fence.account_id)),
+        String(fence.operation_id),
+        String(fence.attempt_id),
+        String(fence.reason),
+        String(fence.created_at),
+      );
+    }
     db.exec(`UPDATE operations AS candidate SET active_approval_hash=NULL
       WHERE active_approval_hash IS NOT NULL AND EXISTS (
         SELECT 1 FROM operations AS retained
@@ -290,6 +358,7 @@ export class SqliteOperationLedger implements OperationLedger {
 
   async registerOperation(operation: OperationRecord): Promise<OperationRecord> {
     return this.transaction((db) => {
+      const targetKeys = operation.targetKeys?.length ? [...new Set(operation.targetKeys)].sort() : [operation.targetKey];
       const existing = db.prepare('SELECT * FROM operations WHERE operation_id=?').get(operation.operationId) as
         | SqlRow
         | undefined;
@@ -312,9 +381,9 @@ export class SqliteOperationLedger implements OperationLedger {
       ) as SqlRow | undefined;
       if (equivalent) return operationFromRow(equivalent);
       db.prepare(`
-        INSERT INTO operations(operation_id,pending_id,provider,tool,account_id,target_key,approval_hash,
+        INSERT INTO operations(operation_id,pending_id,provider,tool,account_id,target_key,target_keys_json,approval_hash,
           active_approval_hash,op_hash,op_json,guard_json,preview_json,status,created_at,expires_at)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'approved',?,?)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'approved',?,?)
       `).run(
         operation.operationId,
         operation.pendingId,
@@ -322,6 +391,7 @@ export class SqliteOperationLedger implements OperationLedger {
         operation.tool,
         operation.accountId,
         operation.targetKey,
+        JSON.stringify(targetKeys),
         operation.approvalHash,
         operation.approvalHash,
         operation.opHash,
@@ -341,7 +411,7 @@ export class SqliteOperationLedger implements OperationLedger {
         }),
         operation.createdAt,
       );
-      return operation;
+      return { ...operation, targetKeys };
     });
   }
 
@@ -423,16 +493,23 @@ export class SqliteOperationLedger implements OperationLedger {
       if (Date.parse(operation.expiresAt) <= now.getTime()) {
         throw new AdportError('PENDING_EXPIRED', `Operation ${input.operationId} approval has expired.`);
       }
-      const fence = db.prepare('SELECT target_key FROM target_fences WHERE target_key=?').get(operation.targetKey);
+      const targetKeysJson = JSON.stringify(operation.targetKeys?.length ? operation.targetKeys : [operation.targetKey]);
+      const fence = db.prepare(`SELECT target_key FROM target_fences
+        WHERE target_key IN (SELECT value FROM json_each(?)) OR target_key=? LIMIT 1`).get(
+        targetKeysJson,
+        legacyAccountFenceKey(operation.provider, operation.accountId),
+      );
       if (fence) {
         throw new AdportError('POLICY_VIOLATION', 'Target is isolated after an UNKNOWN result; reconcile it first.');
       }
-      const targetOwner = db.prepare(`SELECT operation_id FROM operations
-        WHERE target_key=? AND operation_id<>? AND status='executing'`).get(
-        operation.targetKey,
+      const targetOwner = db.prepare(`SELECT DISTINCT owner.operation_id FROM operations owner,
+          json_each(owner.target_keys_json) owner_target
+        WHERE owner_target.value IN (SELECT value FROM json_each(?))
+          AND owner.operation_id<>? AND owner.status='executing' LIMIT 1`).get(
+        targetKeysJson,
         input.operationId,
       );
-      if (targetOwner) {
+      if (targetOwner || hasLegacyAccountConflict(db, operation)) {
         throw new AdportError('POLICY_VIOLATION', 'Another operation for this target is already executing.');
       }
       if (operation.status === 'approved' && input.retryOfAttemptId) {
@@ -536,7 +613,8 @@ export class SqliteOperationLedger implements OperationLedger {
   async recoverExpiredAttempts(now = new Date()): Promise<AttemptRecord[]> {
     return this.transaction((db) => {
       const rows = db.prepare(`
-        SELECT attempts.*, operations.target_key
+        SELECT attempts.*, operations.provider, operations.account_id, operations.op_json,
+          operations.target_key, operations.target_keys_json
         FROM attempts JOIN operations USING(operation_id)
         WHERE attempts.status='executing' AND attempts.executor_state='active'
           AND attempts.lease_expires_at<=?
@@ -594,13 +672,16 @@ export class SqliteOperationLedger implements OperationLedger {
           String(row.attempt_id),
         );
         if (status === 'unknown') {
-          db.prepare(`INSERT OR IGNORE INTO target_fences(target_key,operation_id,attempt_id,reason,created_at)
-            VALUES (?,?,?,'unknown',?)`).run(
-            String(row.target_key),
-            String(row.operation_id),
-            String(row.attempt_id),
-            now.toISOString(),
-          );
+          const targetKeys = unknownFenceKeysFromRow(row);
+          for (const targetKey of targetKeys) {
+            db.prepare(`INSERT OR IGNORE INTO target_fences(target_key,operation_id,attempt_id,reason,created_at)
+              VALUES (?,?,?,'unknown',?)`).run(
+              targetKey,
+              String(row.operation_id),
+              String(row.attempt_id),
+              now.toISOString(),
+            );
+          }
         }
         db.prepare(`INSERT INTO ledger_events(operation_id,attempt_id,apply_request_id,event,payload_json,created_at)
           VALUES (?,?,?,'attempt_recovered',?,?)`).run(
@@ -628,7 +709,7 @@ export class SqliteOperationLedger implements OperationLedger {
     return this.transaction((db) => {
       const row = db.prepare(`
         SELECT attempts.*, operations.current_attempt_id, operations.status AS operation_status,
-          operations.target_key,
+          operations.provider, operations.account_id, operations.op_json, operations.target_key, operations.target_keys_json,
           operations.fencing_version AS operation_fencing_version
         FROM attempts JOIN operations USING(operation_id)
         WHERE attempts.attempt_id=? AND attempts.operation_id=?
@@ -645,12 +726,20 @@ export class SqliteOperationLedger implements OperationLedger {
       ) {
         throw new AdportError('POLICY_VIOLATION', 'Write permit rejected for inactive or stale attempt');
       }
-      const targetOwner = db.prepare(`SELECT operation_id FROM operations
-        WHERE target_key=? AND operation_id<>? AND status='executing'`).get(
-        String(row.target_key),
+      const targetKeys = targetKeysFromRow(row);
+      const targetOwner = db.prepare(`SELECT DISTINCT owner.operation_id FROM operations owner,
+          json_each(owner.target_keys_json) owner_target
+        WHERE owner_target.value IN (SELECT value FROM json_each(?))
+          AND owner.operation_id<>? AND owner.status='executing' LIMIT 1`).get(
+        JSON.stringify(targetKeys),
         input.operationId,
       );
-      if (targetOwner) {
+      if (targetOwner || hasLegacyAccountConflict(db, {
+        operationId: input.operationId,
+        provider: String(row.provider),
+        accountId: String(row.account_id),
+        op: parse<WriteOperation>(row.op_json),
+      })) {
         throw new AdportError('POLICY_VIOLATION', 'Write permit rejected because another operation owns the target');
       }
       const existing = db.prepare(`
@@ -710,7 +799,8 @@ export class SqliteOperationLedger implements OperationLedger {
     assertExecutionEvidence(input.result.evidence);
     return this.transaction((db) => {
       const row = db.prepare(`
-        SELECT attempts.*, operations.current_attempt_id, operations.target_key,
+        SELECT attempts.*, operations.current_attempt_id, operations.provider, operations.account_id,
+          operations.op_json, operations.target_key, operations.target_keys_json,
           operations.fencing_version AS operation_fencing_version
         FROM attempts JOIN operations USING(operation_id)
         WHERE attempts.attempt_id=? AND attempts.operation_id=?
@@ -747,8 +837,11 @@ export class SqliteOperationLedger implements OperationLedger {
         input.attemptId,
       );
       if (input.result.status === 'unknown') {
-        db.prepare(`INSERT OR IGNORE INTO target_fences(target_key,operation_id,attempt_id,reason,created_at)
-          VALUES (?,?,?,'unknown',?)`).run(String(row.target_key), input.operationId, input.attemptId, settledAt);
+        const targetKeys = unknownFenceKeysFromRow(row);
+        for (const targetKey of targetKeys) {
+          db.prepare(`INSERT OR IGNORE INTO target_fences(target_key,operation_id,attempt_id,reason,created_at)
+            VALUES (?,?,?,'unknown',?)`).run(targetKey, input.operationId, input.attemptId, settledAt);
+        }
       }
       db.prepare(`INSERT INTO ledger_events(operation_id,attempt_id,apply_request_id,event,payload_json,created_at)
         VALUES (?,?,?,'execution_result',?,?)`).run(

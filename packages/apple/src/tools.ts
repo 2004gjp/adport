@@ -1,6 +1,27 @@
-import { defineTool, guardedWriteTool, type AnyToolDefinition } from '@adport/core';
+import { defaultTargetKeys, defineTool, guardedWriteTool, type AnyToolDefinition, type WriteKind } from '@adport/core';
 import { z } from 'zod';
 import type { AppleAdsProvider } from './provider.js';
+
+export function appleApiTargetKeys(tool: string, kind: WriteKind) {
+  return ({ accountId, payload }: { accountId: string; payload: Record<string, unknown> }) => {
+    const segments = typeof payload.path === 'string' ? payload.path.split('/').filter(Boolean) : [];
+    const tail = segments.at(-1);
+    const isBulkAction = Boolean(tail && /^(?:bulk[-_])?(?:create|update|delete|remove)$/i.test(tail));
+    const directPathIdentity = kind !== 'create' && segments.length >= 2 && !isBulkAction;
+    const resourceHint = isBulkAction && segments.length > 1
+      ? segments.at(-2)
+      : directPathIdentity
+        ? segments.at(-2)
+        : segments.at(-1);
+    return defaultTargetKeys({
+      provider: 'apple', tool, accountId, kind,
+      // For PUT/DELETE /resource/{id}, the path leaf is the mutated entity.
+      // Body arrays such as locationIds are members, not independent targets.
+      payload: directPathIdentity ? { path: payload.path } : payload,
+      ...(resourceHint ? { resourceHint } : {}),
+    });
+  };
+}
 
 const statusSchema = z.enum(['ENABLED', 'PAUSED']);
 
@@ -117,6 +138,7 @@ export function appleTools(provider: AppleAdsProvider): AnyToolDefinition[] {
         'Also supports keyword and negative-keyword bulk-create. Created ENABLED statuses are coerced to PAUSED; budget/bid Money fields are reported to policy.',
       provider: 'apple',
       kind: 'create',
+      targetKey: appleApiTargetKeys('apple_api_create', 'create'),
       payload: z.object({
         path: z.string().min(1),
         body: z.record(z.string(), z.unknown()),
@@ -129,6 +151,7 @@ export function appleTools(provider: AppleAdsProvider): AnyToolDefinition[] {
         'Update a documented non-monetary Apple Ads Platform API v1 entity. Also supports keyword and negative-keyword bulk-update. Budget/bid changes are rejected here and require typed tools with current-value policy checks.',
       provider: 'apple',
       kind: 'update',
+      targetKey: appleApiTargetKeys('apple_api_update', 'update'),
       payload: z.object({
         path: z.string().min(1),
         body: z.record(z.string(), z.unknown()),
@@ -140,6 +163,7 @@ export function appleTools(provider: AppleAdsProvider): AnyToolDefinition[] {
       description: 'Delete a documented Apple Ads Platform API v1 campaign-management entity by relative path.',
       provider: 'apple',
       kind: 'remove',
+      targetKey: appleApiTargetKeys('apple_api_delete', 'remove'),
       destructive: true,
       payload: z.object({ path: z.string().min(1) }),
     }),

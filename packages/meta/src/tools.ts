@@ -1,8 +1,15 @@
-import { defineTool, guardedWriteTool, type AnyToolDefinition } from '@adport/core';
+import { defaultTargetKeys, defineTool, guardedWriteTool, type AnyToolDefinition, type WriteKind } from '@adport/core';
 import { z } from 'zod';
 import type { MetaAdsProvider } from './provider.js';
 
 const statusSchema = z.enum(['ACTIVE', 'PAUSED']);
+
+function metaApiTargets(tool: string, kind: WriteKind) {
+  return ({ accountId, payload }: { accountId: string; payload: Record<string, unknown> }) => defaultTargetKeys({
+    provider: 'meta', tool, accountId, kind, payload,
+    ...(typeof payload.edge === 'string' ? { resourceHint: payload.edge } : {}),
+  });
+}
 
 // Current outcome-based objectives (legacy values exist but new campaigns should use these).
 const objectiveSchema = z.enum([
@@ -191,6 +198,7 @@ export function metaTools(provider: MetaAdsProvider): AnyToolDefinition[] {
         'Create an object on any Meta Marketing API v25 ad-account edge using API-shaped fields. Campaign, ad set, and ad status is forced to PAUSED; budget fields are policy-checked.',
       provider: 'meta',
       kind: 'create',
+      targetKey: metaApiTargets('meta_api_create', 'create'),
       payload: z.object({
         edge: z.string().min(2),
         fields: z.record(z.string(), z.unknown()),
@@ -202,6 +210,7 @@ export function metaTools(provider: MetaAdsProvider): AnyToolDefinition[] {
       description: 'Update a non-budget Meta Marketing API v25 object after verifying it belongs to the selected ad account.',
       provider: 'meta',
       kind: 'update',
+      targetKey: metaApiTargets('meta_api_update', 'update'),
       payload: z.object({
         object_id: z.string(),
         fields: z.record(z.string(), z.unknown()),
@@ -213,6 +222,7 @@ export function metaTools(provider: MetaAdsProvider): AnyToolDefinition[] {
       description: 'Permanently delete a Meta Marketing API v25 object after verifying ad-account ownership.',
       provider: 'meta',
       kind: 'remove',
+      targetKey: metaApiTargets('meta_api_delete', 'remove'),
       destructive: true,
       payload: z.object({ object_id: z.string() }),
     }),
