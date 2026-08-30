@@ -9,6 +9,7 @@ import {
   type Report,
   type ReportRow,
   type StandardActions,
+  type WriteExecutionContext,
   type WriteGuard,
   type WriteOperation,
   type WritePreview,
@@ -74,6 +75,10 @@ interface WritePlan {
 
 export class MetaAdsProvider implements AdProvider {
   readonly id = 'meta';
+
+  canonicalAccountId(accountId: string): string {
+    return normalizeAccountId(accountId);
+  }
 
   constructor(private readonly client: MetaGraphClient) {}
 
@@ -279,10 +284,24 @@ export class MetaAdsProvider implements AdProvider {
     };
   }
 
-  async applyWrite(op: WriteOperation, guard: WriteGuard): Promise<WriteResult> {
+  async applyWrite(op: WriteOperation, guard: WriteGuard, execution?: WriteExecutionContext): Promise<WriteResult> {
     const plan = await this.plan(op, guard);
+    await execution?.beforeWrite({
+      kind: 'provider_request_intent',
+      observedAt: new Date().toISOString(),
+      facts: { provider: this.id, tool: op.tool, accountId: op.accountId },
+    });
     const resourceIds = await plan.execute(false);
-    return { applied: true, resourceIds };
+    return {
+      status: 'succeeded',
+      applied: true,
+      resourceIds,
+      evidence: {
+        kind: 'provider_response',
+        observedAt: new Date().toISOString(),
+        facts: { resourceIds },
+      },
+    };
   }
 
   // ---- write planning ------------------------------------------------------

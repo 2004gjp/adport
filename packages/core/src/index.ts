@@ -16,6 +16,7 @@ export {
 } from './model.js';
 export {
   ProviderRegistry,
+  assertExecutionEvidence,
   selectConnectedProviders,
   type Account,
   type AdProvider,
@@ -23,7 +24,11 @@ export {
   type ProviderCapabilities,
   type StandardAction,
   type StandardActions,
+  type ExecutionEvidence,
+  type ExecutionStatus,
   type WriteGuard,
+  type WriteExecutionContext,
+  type WritePermit,
   type WriteKind,
   type WriteOperation,
   type WritePreview,
@@ -31,6 +36,7 @@ export {
 } from './provider.js';
 export {
   type AuditFinding,
+  type FindingExecution,
   type FindingSeverity,
   type FindingStatus,
   type Rule,
@@ -46,7 +52,23 @@ export { CredentialStore, type CredentialRecord, type CredentialSource } from '.
 export { policySchema, loadPolicy, DEFAULT_POLICY, type Policy, type LoadedPolicy } from './policy/policy.js';
 export { PendingStore, type PendingOperation, type PendingOperationStore } from './policy/pending.js';
 export { AuditLog, type AuditEntry, type AuditEntryStore } from './policy/audit.js';
-export { PolicyEngine, hashOperation, type ApplyOutcome, type ValidationOutcome } from './policy/engine.js';
+export {
+  SqliteOperationLedger,
+  type AttemptClaim,
+  type AttemptRecord,
+  type LedgerEvent,
+  type OperationLedger,
+  type OperationRecord,
+  type OperationState,
+} from './policy/ledger.js';
+export {
+  PolicyEngine,
+  hashApproval,
+  hashOperation,
+  type ApplyOutcome,
+  type ApplyRequest,
+  type ValidationOutcome,
+} from './policy/engine.js';
 export {
   ToolRegistry,
   defineTool,
@@ -54,7 +76,7 @@ export {
   type ToolAnnotations,
   type ToolContext,
 } from './tools/registry.js';
-export { guardedWriteTool } from './tools/write.js';
+export { defaultTargetKeys, guardedWriteTool } from './tools/write.js';
 export { builtinTools } from './tools/builtin.js';
 export { MockProvider, mockTools } from './testing/mock-provider.js';
 export {

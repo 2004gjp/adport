@@ -5,6 +5,7 @@ import {
   type AnyToolDefinition,
   type NormalizedQuery,
   type WriteGuard,
+  type WriteExecutionContext,
   type WriteOperation,
 } from '@adport/core';
 import type { CloudProvider } from './types';
@@ -80,9 +81,9 @@ export class AccountScopedProvider implements AdProvider {
     return this.provider.previewWrite(operation, guard);
   }
 
-  async applyWrite(operation: WriteOperation, guard: WriteGuard) {
+  async applyWrite(operation: WriteOperation, guard: WriteGuard, execution?: WriteExecutionContext) {
     assertAllowed(this.id, this.allowed, operation.accountId);
-    return this.provider.applyWrite(operation, guard);
+    return this.provider.applyWrite(operation, guard, execution);
   }
 
   standardActions() { return this.provider.standardActions?.() ?? {}; }

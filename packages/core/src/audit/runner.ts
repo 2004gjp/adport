@@ -64,7 +64,8 @@ export class AuditRunner {
             for (const ruleFinding of rule.evaluate({ provider: provider.id, accountId, rows, range, actions, config })) {
               const id = `${rule.id}:${provider.id}:${accountId}:${ruleFinding.entity.id}`;
               const existing = await this.store.get(id);
-              // Respect earlier human decisions: don't reopen dismissed/applied findings.
+              // Respect terminal or quarantined decisions: don't reopen dismissed,
+              // applied, or manual-review findings.
               if (existing && existing.status !== 'open') continue;
               const now = new Date().toISOString();
               const finding: AuditFinding = {
@@ -78,13 +79,21 @@ export class AuditRunner {
                 detail: ruleFinding.detail,
                 recommendation: ruleFinding.recommendation,
                 proposedAction: ruleFinding.proposedAction,
+                ...(existing?.execution ? { execution: existing.execution } : {}),
                 metrics: ruleFinding.metrics,
                 dateRange: range,
                 status: 'open',
                 createdAt: existing?.createdAt ?? now,
                 updatedAt: now,
               };
-              if (options.persist !== false) await this.store.save(finding);
+              if (options.persist !== false) {
+                const saved = await this.store.saveIfStatus(
+                  finding,
+                  ['open'],
+                  existing ? (existing.revision ?? 0) : null,
+                );
+                if (!saved) continue;
+              }
               findings.push(finding);
             }
           }

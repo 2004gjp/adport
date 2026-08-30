@@ -97,7 +97,7 @@ describe('adport CLI', () => {
       }),
     );
     const second = JSON.parse(out.join('\n')) as { status: string };
-    expect(second.status).toBe('applied');
+    expect(second.status).toBe('succeeded');
   });
 
   it('records and shows external-change audit notes', async () => {
@@ -142,7 +142,7 @@ describe('adport CLI', () => {
     out = [];
     await run('recommendations', 'apply', finding.id, '--pending', first.result.pending_operation_id);
     const second = JSON.parse(out.join('\n')) as { result: { status: string } };
-    expect(second.result.status).toBe('applied');
+    expect(second.result.status).toBe('succeeded');
   });
 
   it('shows the policy with its source', async () => {

@@ -1,13 +1,16 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { adportHome } from '../paths.js';
-import type { WriteOperation, WritePreview } from '../provider.js';
+import type { WriteGuard, WriteOperation, WritePreview } from '../provider.js';
 
 export interface PendingOperation {
   id: string;
+  operationId: string;
   provider: string;
+  approvalHash: string;
   opHash: string;
   op: WriteOperation;
+  guard: WriteGuard;
   preview: WritePreview;
   createdAt: string;
   expiresAt: string;

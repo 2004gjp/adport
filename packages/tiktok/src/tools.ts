@@ -1,6 +1,16 @@
-import { defineTool, guardedWriteTool, type AnyToolDefinition } from '@adport/core';
+import { defaultTargetKeys, defineTool, guardedWriteTool, type AnyToolDefinition, type WriteKind } from '@adport/core';
 import { z } from 'zod';
 import type { TikTokAdsProvider } from './provider.js';
+
+function tiktokApiTargets(tool: string, kind: WriteKind) {
+  return ({ accountId, payload }: { accountId: string; payload: Record<string, unknown> }) => {
+    const resourceHint = typeof payload.path === 'string' ? payload.path.split('/').filter(Boolean)[0] : undefined;
+    return defaultTargetKeys({
+      provider: 'tiktok', tool, accountId, kind, payload,
+      ...(resourceHint ? { resourceHint } : {}),
+    });
+  };
+}
 
 const OBJECTIVES = [
   'REACH',
@@ -112,6 +122,7 @@ export function tiktokTools(provider: TikTokAdsProvider): AnyToolDefinition[] {
         'Create through any documented TikTok Business API v1.3 /create endpoint. The advertiser is forced to account_id, campaign creation is paused, and budget fields are policy-checked.',
       provider: 'tiktok',
       kind: 'create',
+      targetKey: tiktokApiTargets('tiktok_api_create', 'create'),
       payload: z.object({ path: z.string().min(3), body: z.record(z.string(), z.unknown()) }),
     }),
     guardedWriteTool({
@@ -120,6 +131,7 @@ export function tiktokTools(provider: TikTokAdsProvider): AnyToolDefinition[] {
       description: 'Update non-budget fields through any documented TikTok Business API v1.3 /update endpoint.',
       provider: 'tiktok',
       kind: 'update',
+      targetKey: tiktokApiTargets('tiktok_api_update', 'update'),
       payload: z.object({ path: z.string().min(3), body: z.record(z.string(), z.unknown()) }),
     }),
     guardedWriteTool({
@@ -128,6 +140,7 @@ export function tiktokTools(provider: TikTokAdsProvider): AnyToolDefinition[] {
       description: 'Permanently delete through any documented TikTok Business API v1.3 /delete endpoint.',
       provider: 'tiktok',
       kind: 'remove',
+      targetKey: tiktokApiTargets('tiktok_api_delete', 'remove'),
       destructive: true,
       payload: z.object({ path: z.string().min(3), body: z.record(z.string(), z.unknown()) }),
     }),

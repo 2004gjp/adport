@@ -263,17 +263,25 @@ export async function recordAudit(
     tool: string;
     accountId: string;
     pendingId?: string;
+    operationId?: string;
+    attemptId?: string;
+    applyRequestId?: string;
+    resultStatus?: AuditEntry['resultStatus'];
     summary: string;
     details?: unknown;
   },
 ): Promise<void> {
   await db()`
     insert into public.audit_events
-      (organization_id, actor_user_id, api_key_id, event, provider, tool, account_id, pending_id, summary, details)
+      (organization_id, actor_user_id, api_key_id, event, provider, tool, account_id, pending_id,
+       operation_id, attempt_id, apply_request_id, result_status, summary, details)
     values
       (${principal.organizationId}, ${principal.userId ?? null}, ${principal.apiKeyId ?? null}, ${entry.event},
-       ${entry.provider}, ${entry.tool}, ${entry.accountId}, ${entry.pendingId ?? null}, ${entry.summary},
+       ${entry.provider}, ${entry.tool}, ${entry.accountId}, ${entry.pendingId ?? null},
+       ${entry.operationId ?? null}, ${entry.attemptId ?? null}, ${entry.applyRequestId ?? null},
+       ${entry.resultStatus ?? null}, ${entry.summary},
        ${entry.details === undefined ? null : db().json(entry.details as never)})
+    on conflict do nothing
   `;
 }
 
@@ -362,10 +370,12 @@ export class PostgresPendingStore {
   async put(operation: PendingOperation): Promise<void> {
     await db()`
       insert into public.pending_operations
-        (id, organization_id, provider, operation_hash, operation, preview, created_by, created_at, expires_at)
+        (id, operation_id, organization_id, provider, approval_hash, operation_hash, operation, guard,
+         preview, created_by, created_at, expires_at)
       values
-        (${operation.id}, ${this.principal.organizationId}, ${operation.provider}, ${operation.opHash},
-         ${db().json(operation.op as never)}, ${db().json(operation.preview as never)},
+        (${operation.id}, ${operation.operationId}, ${this.principal.organizationId}, ${operation.provider},
+         ${operation.approvalHash}, ${operation.opHash}, ${db().json(operation.op as never)},
+         ${db().json(operation.guard as never)}, ${db().json(operation.preview as never)},
          ${this.principal.userId ?? null}, ${operation.createdAt}, ${operation.expiresAt})
     `;
   }
@@ -373,14 +383,17 @@ export class PostgresPendingStore {
   async get(id: string): Promise<PendingOperation | undefined> {
     const rows = await db()<Array<{
       id: string;
+      operationId: string;
       provider: string;
+      approvalHash: string;
       operationHash: string;
       operation: PendingOperation['op'];
+      guard: PendingOperation['guard'];
       preview: PendingOperation['preview'];
       createdAt: Date;
       expiresAt: Date;
     }>>`
-      select id, provider, operation_hash, operation, preview, created_at, expires_at
+      select id, operation_id, provider, approval_hash, operation_hash, operation, guard, preview, created_at, expires_at
       from public.pending_operations
       where id = ${id} and organization_id = ${this.principal.organizationId} and consumed_at is null
       limit 1
@@ -389,9 +402,12 @@ export class PostgresPendingStore {
     if (!row) return undefined;
     return {
       id: row.id,
+      operationId: row.operationId,
       provider: row.provider,
+      approvalHash: row.approvalHash,
       opHash: row.operationHash,
       op: row.operation,
+      guard: row.guard,
       preview: row.preview,
       createdAt: row.createdAt.toISOString(),
       expiresAt: row.expiresAt.toISOString(),
@@ -427,24 +443,24 @@ export class PostgresFindingsStore implements FindingsRepository {
   async list(filter: { status?: FindingStatus; provider?: string } = {}): Promise<AuditFinding[]> {
     const rows = filter.status && filter.provider
       ? await db()<Array<{ finding: AuditFinding }>>`
-          select finding from public.findings
+          select finding || jsonb_build_object('revision', revision) as finding from public.findings
           where organization_id = ${this.organizationId} and status = ${filter.status} and provider = ${filter.provider}
           order by case severity when 'critical' then 0 when 'warn' then 1 else 2 end, updated_at desc
         `
       : filter.status
         ? await db()<Array<{ finding: AuditFinding }>>`
-            select finding from public.findings
+            select finding || jsonb_build_object('revision', revision) as finding from public.findings
             where organization_id = ${this.organizationId} and status = ${filter.status}
             order by case severity when 'critical' then 0 when 'warn' then 1 else 2 end, updated_at desc
           `
         : filter.provider
           ? await db()<Array<{ finding: AuditFinding }>>`
-              select finding from public.findings
+              select finding || jsonb_build_object('revision', revision) as finding from public.findings
               where organization_id = ${this.organizationId} and provider = ${filter.provider}
               order by case severity when 'critical' then 0 when 'warn' then 1 else 2 end, updated_at desc
             `
           : await db()<Array<{ finding: AuditFinding }>>`
-              select finding from public.findings
+              select finding || jsonb_build_object('revision', revision) as finding from public.findings
               where organization_id = ${this.organizationId}
               order by case severity when 'critical' then 0 when 'warn' then 1 else 2 end, updated_at desc
             `;
@@ -453,7 +469,7 @@ export class PostgresFindingsStore implements FindingsRepository {
 
   async get(id: string): Promise<AuditFinding | undefined> {
     const rows = await db()<Array<{ finding: AuditFinding }>>`
-      select finding from public.findings
+      select finding || jsonb_build_object('revision', revision) as finding from public.findings
       where organization_id = ${this.organizationId} and id = ${id}
       limit 1
     `;
@@ -463,24 +479,85 @@ export class PostgresFindingsStore implements FindingsRepository {
   async save(finding: AuditFinding): Promise<void> {
     await db()`
       insert into public.findings
-        (organization_id, id, provider, status, severity, finding, created_at, updated_at)
+        (organization_id, id, provider, status, severity, finding, revision, created_at, updated_at)
       values
         (${this.organizationId}, ${finding.id}, ${finding.provider}, ${finding.status}, ${finding.severity},
-         ${db().json(finding as never)}, ${finding.createdAt}, ${finding.updatedAt})
+         ${db().json({ ...finding, revision: 1 } as never)}, 1, ${finding.createdAt}, ${finding.updatedAt})
       on conflict (organization_id, id) do update set
         provider = excluded.provider,
         status = excluded.status,
         severity = excluded.severity,
-        finding = excluded.finding,
+        finding = excluded.finding || jsonb_build_object('revision', public.findings.revision + 1),
+        revision = public.findings.revision + 1,
         updated_at = excluded.updated_at
     `;
+  }
+
+  async saveIfStatus(
+    finding: AuditFinding,
+    expectedStatuses: readonly FindingStatus[],
+    expectedRevision: number | null,
+  ): Promise<boolean> {
+    const sql = db();
+    const rows = expectedRevision === null
+      ? await sql<Array<{ id: string }>>`
+          insert into public.findings
+            (organization_id, id, provider, status, severity, finding, revision, created_at, updated_at)
+          values
+            (${this.organizationId}, ${finding.id}, ${finding.provider}, ${finding.status}, ${finding.severity},
+             ${sql.json({ ...finding, revision: 1 } as never)}, 1, ${finding.createdAt}, ${finding.updatedAt})
+          on conflict (organization_id, id) do nothing
+          returning id
+        `
+      : await sql<Array<{ id: string }>>`
+          update public.findings set
+            provider = ${finding.provider},
+            status = ${finding.status},
+            severity = ${finding.severity},
+            finding = ${sql.json(finding as never)} || jsonb_build_object('revision', public.findings.revision + 1),
+            revision = public.findings.revision + 1,
+            updated_at = ${finding.updatedAt}
+          where organization_id = ${this.organizationId} and id = ${finding.id}
+            and status in ${sql([...expectedStatuses])} and revision = ${expectedRevision}
+          returning id
+        `;
+    return rows.length === 1;
+  }
+
+  async mergeExecution(finding: AuditFinding, expectedStatuses: readonly FindingStatus[]): Promise<boolean> {
+    if (!finding.execution) return false;
+    const sql = db();
+    const rows = await sql<Array<{ id: string }>>`
+      update public.findings
+      set status = ${finding.status},
+        finding = public.findings.finding || ${sql.json({
+          status: finding.status,
+          execution: finding.execution,
+          updatedAt: finding.updatedAt,
+        } as never)} || jsonb_build_object('revision', public.findings.revision + 1),
+        revision = public.findings.revision + 1,
+        updated_at = ${finding.updatedAt}
+      where organization_id = ${this.organizationId} and id = ${finding.id}
+        and status in ${sql([...expectedStatuses])}
+      returning id
+    `;
+    return rows.length === 1;
   }
 
   async setStatus(id: string, status: FindingStatus): Promise<AuditFinding> {
     const finding = await this.get(id);
     if (!finding) throw new Error(`Finding not found: ${id}`);
-    const updated = { ...finding, status, updatedAt: new Date().toISOString() };
-    await this.save(updated);
+    const updated = {
+      ...finding,
+      status,
+      updatedAt: new Date().toISOString(),
+      revision: (finding.revision ?? 0) + 1,
+    };
+    const saved = await this.saveIfStatus(updated, ['open', status], finding.revision ?? 0);
+    if (!saved) {
+      const current = await this.get(id);
+      throw new Error(`Finding ${id} is ${current?.status ?? 'missing'}, not open`);
+    }
     return updated;
   }
 }

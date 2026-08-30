@@ -2,7 +2,15 @@ import type { DateRange, MetricName, ReportRow } from '../model.js';
 import type { StandardAction, StandardActions } from '../provider.js';
 
 export type FindingSeverity = 'info' | 'warn' | 'critical';
-export type FindingStatus = 'open' | 'dismissed' | 'applied';
+export type FindingStatus = 'open' | 'dismissed' | 'applied' | 'manual_review';
+
+export interface FindingExecution {
+  pendingOperationId: string;
+  operationId: string;
+  attemptId?: string;
+  applyRequestId?: string;
+  resultStatus?: 'succeeded' | 'conflict' | 'not_applied' | 'unknown';
+}
 
 /**
  * A single audit finding. Deliberately NOT aggregated into any kind of
@@ -22,9 +30,13 @@ export interface AuditFinding {
   recommendation: string;
   /** Ready-to-run tool call; flows through the normal validate→apply gate. */
   proposedAction?: StandardAction;
+  /** Durable binding used only to replay the exact approved action/result. */
+  execution?: FindingExecution;
   metrics: Partial<Record<MetricName, number>>;
   dateRange: DateRange;
   status: FindingStatus;
+  /** Monotonic storage revision used for compare-and-swap; legacy records default to 0. */
+  revision?: number;
   createdAt: string;
   updatedAt: string;
 }

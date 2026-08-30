@@ -475,7 +475,7 @@ describe('end-to-end through the shared tool registry (policy engine + meta tool
       { ...args, pending_operation_id: first.pending_operation_id },
       ctx,
     )) as { status: string };
-    expect(second.status).toBe('applied');
+    expect(second.status).toBe('succeeded');
 
     // +140% violates the default cap before any mutation happens.
     await expect(

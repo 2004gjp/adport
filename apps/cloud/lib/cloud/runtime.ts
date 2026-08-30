@@ -8,6 +8,7 @@ import { RedditAdsClient, RedditAdsProvider, redditTools } from '@adport/provide
 import { TikTokAdsProvider, TikTokClient, tiktokTools } from '@adport/provider-tiktok';
 import { googleEnv } from '@/lib/env';
 import { AccountScopedProvider, createAccountScopeAuthorizer } from './account-scope';
+import { PostgresOperationLedger } from './operation-ledger';
 import { hydrateApple, hydrateMeta, hydrateMicrosoft, hydrateReddit, hydrateTikTok } from './provider-oauth';
 import {
   getOrganizationPolicy,
@@ -86,7 +87,12 @@ export async function createTenantRuntime(principal: TenantPrincipal, options: T
     const provider = new RedditAdsProvider(client);
     modules.push({ provider: scopeProvider(provider), tools: redditTools(provider) });
   }
-  const engine = new PolicyEngine(policy, new PostgresPendingStore(principal), new PostgresAuditStore(principal));
+  const engine = new PolicyEngine(
+    policy,
+    new PostgresPendingStore(principal),
+    new PostgresAuditStore(principal),
+    new PostgresOperationLedger(principal),
+  );
   return createContext({
     providerModules: modules,
     engine,

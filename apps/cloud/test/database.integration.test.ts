@@ -20,6 +20,7 @@ import {
   upsertProviderConnection,
 } from '@/lib/cloud/repository';
 import { createTenantRuntime } from '@/lib/cloud/runtime';
+import { PostgresOperationLedger } from '@/lib/cloud/operation-ledger';
 import { processStripeEvent } from '@/lib/cloud/billing';
 import { getOnboardingState, updateOnboardingState } from '@/lib/cloud/onboarding';
 import { createFeedbackMessage } from '@/lib/cloud/support';
@@ -167,9 +168,10 @@ describeDatabase('Supabase tenant boundary', () => {
 
   it('persists findings inside the organization boundary', async () => {
     const store = new PostgresFindingsStore(firstOrgId);
+    const findingId = 'test-rule:google:1234567890:c1';
     const now = new Date().toISOString();
     await store.save({
-      id: 'test-rule:google:1234567890:c1',
+      id: findingId,
       ruleId: 'test-rule',
       severity: 'warn',
       provider: 'google',
@@ -184,8 +186,19 @@ describeDatabase('Supabase tenant boundary', () => {
       createdAt: now,
       updatedAt: now,
     });
-    expect(await store.get('test-rule:google:1234567890:c1')).toMatchObject({ status: 'open', provider: 'google' });
-    await store.setStatus('test-rule:google:1234567890:c1', 'dismissed');
+    const initial = await store.get(findingId);
+    expect(initial).toMatchObject({ status: 'open', provider: 'google', revision: 1 });
+    expect(await store.saveIfStatus(
+      { ...initial!, title: 'First CAS update', updatedAt: now },
+      ['open'],
+      initial!.revision!,
+    )).toBe(true);
+    expect(await store.saveIfStatus(
+      { ...initial!, title: 'Stale CAS update', updatedAt: now },
+      ['open'],
+      initial!.revision!,
+    )).toBe(false);
+    await store.setStatus(findingId, 'dismissed');
     expect(await store.list({ status: 'dismissed' })).toHaveLength(1);
     expect(await new PostgresFindingsStore(secondOrgId).list()).toEqual([]);
   });
@@ -282,9 +295,12 @@ describeDatabase('Supabase tenant boundary', () => {
     const id = randomUUID();
     await pending.put({
       id,
+      operationId: randomUUID(),
       provider: 'google',
+      approvalHash: 'approval-hash',
       opHash: 'hash',
       op: { tool: 'test', provider: 'google', accountId: '1234567890', kind: 'update', payload: { status: 'PAUSED' } },
+      guard: { forcePausedCreation: true },
       preview: { summary: 'Pause campaign', changes: ['status ENABLED → PAUSED'], coercions: [], budgetDeltas: [], serverValidated: true },
       createdAt: new Date().toISOString(),
       expiresAt: new Date(Date.now() + 60_000).toISOString(),
@@ -352,6 +368,7 @@ describeDatabase('Supabase tenant boundary', () => {
       DEFAULT_POLICY,
       new PostgresPendingStore(principal),
       new PostgresAuditStore(principal),
+      new PostgresOperationLedger(principal),
     );
     const { ctx, registry } = await createContext({ includeMock: true, engine });
     const input = { account_id: 'mock-1', campaign_id: 'c1', status: 'PAUSED' as const };
@@ -367,15 +384,302 @@ describeDatabase('Supabase tenant boundary', () => {
       'mock_set_campaign_status',
       { ...input, pending_operation_id: preview.pending_operation_id },
       ctx,
-    )) as { status: string };
-    expect(applied.status).toBe('applied');
+    )) as { status: string; operation_id: string; attempt_id: string; apply_request_id: string };
+    expect(applied.status).toBe('succeeded');
     expect(await new PostgresPendingStore(principal).get(preview.pending_operation_id)).toBeUndefined();
+
+    const replay = (await registry.call(
+      'mock_set_campaign_status',
+      { ...input, pending_operation_id: preview.pending_operation_id },
+      ctx,
+    )) as { status: string; operation_id: string; attempt_id: string; apply_request_id: string };
+    expect(replay).toMatchObject({
+      status: 'succeeded',
+      operation_id: applied.operation_id,
+      attempt_id: applied.attempt_id,
+      apply_request_id: applied.apply_request_id,
+    });
 
     const events = await db()<Array<{ event: string }>>`
       select event from public.audit_events
       where organization_id = ${firstOrgId} and pending_id = ${preview.pending_operation_id}
       order by created_at asc
     `;
-    expect(events.map((event) => event.event)).toEqual(['validated', 'applied']);
+    expect(events.map((event) => event.event)).toEqual(['validated', 'execution_result']);
+  });
+
+  it('deduplicates concurrent Postgres attempt claims and write-permit requests', async () => {
+    const principal = { organizationId: firstOrgId, userId: firstUserId, scopes: ['tools:write'] };
+    const pending = new PostgresPendingStore(principal);
+    const ledger = new PostgresOperationLedger(principal);
+    const pendingId = randomUUID();
+    const operationId = randomUUID();
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + 60_000).toISOString();
+    const targetKeys = [
+      `mock:mock-1:entity:${randomUUID()}`,
+      `mock:mock-1:entity:${randomUUID()}`,
+    ];
+    const op = {
+      tool: 'mock_set_campaign_status',
+      provider: 'mock',
+      accountId: 'mock-1',
+      kind: 'update' as const,
+      targetKey: targetKeys[0]!,
+      targetKeys,
+      payload: { campaign_id: 'c1', status: 'PAUSED' },
+    };
+    const preview = {
+      summary: 'Pause campaign',
+      changes: ['status ENABLED → PAUSED'],
+      coercions: [],
+      budgetDeltas: [],
+      serverValidated: true,
+    };
+    await pending.put({
+      id: pendingId,
+      operationId,
+      provider: 'mock',
+      approvalHash: 'concurrency-approval-hash',
+      opHash: 'concurrency-hash',
+      op,
+      guard: { forcePausedCreation: true },
+      preview,
+      createdAt: now.toISOString(),
+      expiresAt,
+    });
+    await ledger.registerOperation({
+      operationId,
+      pendingId,
+      provider: 'mock',
+      tool: op.tool,
+      accountId: op.accountId,
+      targetKey: op.targetKey,
+      targetKeys: op.targetKeys,
+      approvalHash: 'concurrency-approval-hash',
+      opHash: 'concurrency-hash',
+      op,
+      guard: { forcePausedCreation: true },
+      preview,
+      status: 'approved',
+      createdAt: now.toISOString(),
+      expiresAt,
+    });
+
+    const duplicatePendingId = randomUUID();
+    const duplicateOperationId = randomUUID();
+    await pending.put({
+      id: duplicatePendingId,
+      operationId: duplicateOperationId,
+      provider: 'mock',
+      approvalHash: 'concurrency-approval-hash',
+      opHash: 'concurrency-hash',
+      op,
+      guard: { forcePausedCreation: true },
+      preview,
+      createdAt: now.toISOString(),
+      expiresAt,
+    });
+    const deduplicated = await ledger.registerOperation({
+      operationId: duplicateOperationId,
+      pendingId: duplicatePendingId,
+      provider: 'mock',
+      tool: op.tool,
+      accountId: op.accountId,
+      targetKey: op.targetKey,
+      targetKeys: op.targetKeys,
+      approvalHash: 'concurrency-approval-hash',
+      opHash: 'concurrency-hash',
+      op,
+      guard: { forcePausedCreation: true },
+      preview,
+      status: 'approved',
+      createdAt: now.toISOString(),
+      expiresAt,
+    });
+    expect(deduplicated.operationId).toBe(operationId);
+
+    const applyRequestId = `concurrent-${randomUUID()}`;
+    const claims = await Promise.all([
+      ledger.claimAttempt({ operationId, applyRequestId }),
+      ledger.claimAttempt({ operationId, applyRequestId }),
+    ]);
+    expect(claims.filter((claim) => claim.created)).toHaveLength(1);
+    expect(new Set(claims.map((claim) => claim.attempt.attemptId)).size).toBe(1);
+
+    const competingPendingId = randomUUID();
+    const competingOperationId = randomUUID();
+    const competingOp = {
+      ...op,
+      targetKey: targetKeys[1]!,
+      targetKeys: [targetKeys[1]!, `mock:mock-1:entity:${randomUUID()}`],
+      payload: { campaign_id: 'c1', status: 'ENABLED' },
+    };
+    const competingPreview = {
+      ...preview,
+      summary: 'Enable campaign',
+      changes: ['status PAUSED → ENABLED'],
+    };
+    await pending.put({
+      id: competingPendingId,
+      operationId: competingOperationId,
+      provider: 'mock',
+      approvalHash: 'competing-approval-hash',
+      opHash: 'competing-operation-hash',
+      op: competingOp,
+      guard: { forcePausedCreation: true },
+      preview: competingPreview,
+      createdAt: now.toISOString(),
+      expiresAt,
+    });
+    await ledger.registerOperation({
+      operationId: competingOperationId,
+      pendingId: competingPendingId,
+      provider: 'mock',
+      tool: competingOp.tool,
+      accountId: competingOp.accountId,
+      targetKey: competingOp.targetKey,
+      targetKeys: competingOp.targetKeys,
+      approvalHash: 'competing-approval-hash',
+      opHash: 'competing-operation-hash',
+      op: competingOp,
+      guard: { forcePausedCreation: true },
+      preview: competingPreview,
+      status: 'approved',
+      createdAt: now.toISOString(),
+      expiresAt,
+    });
+    await expect(
+      ledger.claimAttempt({ operationId: competingOperationId, applyRequestId: `competing-${randomUUID()}` }),
+    ).rejects.toThrow(/target.*executing/i);
+
+    const claim = claims[0]!;
+    const evidence = {
+      kind: 'provider_request_intent',
+      observedAt: new Date().toISOString(),
+      facts: { provider: 'mock', tool: op.tool },
+    };
+    const permits = await Promise.all([
+      ledger.issueWritePermit({
+        operationId,
+        attemptId: claim.attempt.attemptId,
+        fencingToken: claim.attempt.fencingToken,
+        evidence,
+      }),
+      ledger.issueWritePermit({
+        operationId,
+        attemptId: claim.attempt.attemptId,
+        fencingToken: claim.attempt.fencingToken,
+        evidence,
+      }),
+    ]);
+    expect(new Set(permits.map((permit) => permit.permitId)).size).toBe(1);
+  });
+
+  it('serializes concurrent legacy/new Postgres claims on one canonical account', async () => {
+    const principal = { organizationId: firstOrgId, userId: firstUserId, scopes: ['tools:write'] };
+    const pending = new PostgresPendingStore(principal);
+    const ledger = new PostgresOperationLedger(principal);
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + 60_000).toISOString();
+    const preview = {
+      summary: 'legacy compatibility', changes: ['status'], coercions: [], budgetDeltas: [], serverValidated: false,
+    };
+    const records = [
+      {
+        operationId: randomUUID(), pendingId: randomUUID(), approvalHash: randomUUID(), opHash: randomUUID(),
+        targetKey: 'microsoft:ms-legacy:microsoft_set_campaign_status:[["campaign_id","c1"]]',
+        targetKeys: ['microsoft:ms-legacy:microsoft_set_campaign_status:[["campaign_id","c1"]]'],
+        op: {
+          tool: 'microsoft_set_campaign_status', provider: 'microsoft', accountId: 'ms-legacy',
+          kind: 'update' as const, payload: { campaign_id: 'c1', status: 'Paused' },
+        },
+      },
+      {
+        operationId: randomUUID(), pendingId: randomUUID(), approvalHash: randomUUID(), opHash: randomUUID(),
+        targetKey: 'microsoft:ms-legacy:campaign:c1', targetKeys: ['microsoft:ms-legacy:campaign:c1'],
+        op: {
+          tool: 'microsoft_api_update', provider: 'microsoft', accountId: 'ms-legacy', kind: 'update' as const,
+          targetKey: 'microsoft:ms-legacy:campaign:c1', targetKeys: ['microsoft:ms-legacy:campaign:c1'],
+          payload: { resource: 'Campaigns', body: { Campaigns: [{ Id: 'c1', Status: 'Paused' }] } },
+        },
+      },
+    ];
+    for (const record of records) {
+      await pending.put({
+        id: record.pendingId, operationId: record.operationId, provider: 'microsoft',
+        approvalHash: record.approvalHash, opHash: record.opHash, op: record.op,
+        guard: { forcePausedCreation: true }, preview, createdAt: now.toISOString(), expiresAt,
+      });
+      await ledger.registerOperation({
+        ...record, provider: 'microsoft', tool: record.op.tool, accountId: 'ms-legacy',
+        guard: { forcePausedCreation: true }, preview, status: 'approved', createdAt: now.toISOString(), expiresAt,
+      });
+    }
+
+    const claims = await Promise.allSettled(records.map((record) => ledger.claimAttempt({
+      operationId: record.operationId, applyRequestId: randomUUID(),
+    })));
+    expect(claims.filter((claim) => claim.status === 'fulfilled')).toHaveLength(1);
+    expect(claims.filter((claim) => claim.status === 'rejected')).toHaveLength(1);
+
+    const legacyAccount = `tt-legacy-${randomUUID()}`;
+    const legacyRecord = {
+      operationId: randomUUID(), pendingId: randomUUID(), approvalHash: randomUUID(), opHash: randomUUID(),
+      targetKey: `tiktok:${legacyAccount}:tiktok_set_campaign_status:batch`,
+      targetKeys: [`tiktok:${legacyAccount}:tiktok_set_campaign_status:batch`],
+      op: {
+        tool: 'tiktok_set_campaign_status', provider: 'tiktok', accountId: legacyAccount,
+        kind: 'update' as const, payload: { campaign_ids: ['c1', 'c2'], operation_status: 'DISABLE' },
+      },
+    };
+    await pending.put({
+      id: legacyRecord.pendingId, operationId: legacyRecord.operationId, provider: 'tiktok',
+      approvalHash: legacyRecord.approvalHash, opHash: legacyRecord.opHash, op: legacyRecord.op,
+      guard: { forcePausedCreation: true }, preview, createdAt: now.toISOString(), expiresAt,
+    });
+    await ledger.registerOperation({
+      ...legacyRecord, provider: 'tiktok', tool: legacyRecord.op.tool, accountId: legacyAccount,
+      guard: { forcePausedCreation: true }, preview, status: 'approved', createdAt: now.toISOString(), expiresAt,
+    });
+    const legacyClaim = await ledger.claimAttempt({
+      operationId: legacyRecord.operationId, applyRequestId: randomUUID(),
+    });
+    await ledger.issueWritePermit({
+      operationId: legacyRecord.operationId,
+      attemptId: legacyClaim.attempt.attemptId,
+      fencingToken: legacyClaim.attempt.fencingToken,
+      evidence: { kind: 'provider_request_intent', observedAt: now.toISOString(), facts: {} },
+    });
+    await ledger.settleAttempt({
+      operationId: legacyRecord.operationId,
+      attemptId: legacyClaim.attempt.attemptId,
+      fencingToken: legacyClaim.attempt.fencingToken,
+      result: {
+        status: 'unknown', applied: null,
+        evidence: { kind: 'provider_response', observedAt: now.toISOString(), facts: { disconnected: true } },
+      },
+    });
+    const exactRecord = {
+      operationId: randomUUID(), pendingId: randomUUID(), approvalHash: randomUUID(), opHash: randomUUID(),
+      targetKey: `tiktok:${legacyAccount}:campaign:c2`, targetKeys: [`tiktok:${legacyAccount}:campaign:c2`],
+      op: {
+        tool: 'tiktok_set_campaign_status', provider: 'tiktok', accountId: legacyAccount, kind: 'update' as const,
+        targetKey: `tiktok:${legacyAccount}:campaign:c2`, targetKeys: [`tiktok:${legacyAccount}:campaign:c2`],
+        payload: { campaign_ids: ['c2'], operation_status: 'DISABLE' },
+      },
+    };
+    await pending.put({
+      id: exactRecord.pendingId, operationId: exactRecord.operationId, provider: 'tiktok',
+      approvalHash: exactRecord.approvalHash, opHash: exactRecord.opHash, op: exactRecord.op,
+      guard: { forcePausedCreation: true }, preview, createdAt: now.toISOString(), expiresAt,
+    });
+    await ledger.registerOperation({
+      ...exactRecord, provider: 'tiktok', tool: exactRecord.op.tool, accountId: legacyAccount,
+      guard: { forcePausedCreation: true }, preview, status: 'approved', createdAt: now.toISOString(), expiresAt,
+    });
+    await expect(ledger.claimAttempt({
+      operationId: exactRecord.operationId, applyRequestId: randomUUID(),
+    })).rejects.toThrow(/isolated/i);
   });
 });

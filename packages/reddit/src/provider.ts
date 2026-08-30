@@ -9,6 +9,7 @@ import {
   type Report,
   type ReportRow,
   type StandardActions,
+  type WriteExecutionContext,
   type WriteGuard,
   type WriteOperation,
   type WritePreview,
@@ -193,9 +194,24 @@ export class RedditAdsProvider implements AdProvider {
     };
   }
 
-  async applyWrite(op: WriteOperation, guard: WriteGuard): Promise<WriteResult> {
+  async applyWrite(op: WriteOperation, guard: WriteGuard, execution?: WriteExecutionContext): Promise<WriteResult> {
     const plan = await this.plan(op, guard);
-    return { applied: true, resourceIds: await plan.execute() };
+    await execution?.beforeWrite({
+      kind: 'provider_request_intent',
+      observedAt: new Date().toISOString(),
+      facts: { provider: this.id, tool: op.tool, accountId: op.accountId },
+    });
+    const resourceIds = await plan.execute();
+    return {
+      status: 'succeeded',
+      applied: true,
+      resourceIds,
+      evidence: {
+        kind: 'provider_response',
+        observedAt: new Date().toISOString(),
+        facts: { resourceIds },
+      },
+    };
   }
 
   private async fetchReportPages(
