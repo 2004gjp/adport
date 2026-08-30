@@ -7,6 +7,13 @@ import { createTikTokModule } from '@adport/provider-tiktok';
 import { createAppleModule } from '@adport/provider-apple';
 import { createMicrosoftModule } from '@adport/provider-microsoft';
 import { createRedditModule } from '@adport/provider-reddit';
+import {
+  WanxiangBridgeServer,
+  WanxiangBrowserClient,
+  createWanxiangModule,
+  readBridgeSecret,
+  type WanxiangBridgeAddress,
+} from '@adport/provider-wanxiang';
 import packageJson from '../package.json';
 
 export const PROVIDER_IDS = ['google', 'meta', 'tiktok', 'apple', 'microsoft', 'reddit'] as const;
@@ -23,11 +30,12 @@ const DEFAULT_MCP_ICONS = [{
  */
 export interface AssembleRuntimeOptions {
   includeMock?: boolean;
+  providerModules?: ProviderModule[];
 }
 
 export async function assembleRuntime(options: AssembleRuntimeOptions = {}): Promise<AdportRuntime> {
   const store = new CredentialStore();
-  const modules: ProviderModule[] = [];
+  const modules: ProviderModule[] = [...(options.providerModules ?? [])];
   const includeMock = options.includeMock ?? process.env.ADPORT_DEMO === 'true';
   if (!includeMock) {
     for (const factory of [createGoogleModule, createMetaModule, createTikTokModule, createAppleModule, createMicrosoftModule, createRedditModule]) {
@@ -36,6 +44,33 @@ export async function assembleRuntime(options: AssembleRuntimeOptions = {}): Pro
     }
   }
   return createContext({ providerModules: modules, includeMock });
+}
+
+export interface StartWanxiangBridgeOptions {
+  secret?: string;
+  secretPath?: string;
+  port?: number;
+}
+
+export interface WanxiangBridgeRuntime {
+  bridge: WanxiangBridgeServer;
+  address: WanxiangBridgeAddress;
+  module: ProviderModule;
+}
+
+/** 显式启动本机 Wanxiang Bridge；调用方负责在进程退出时 close。 */
+export async function startWanxiangBridge(options: StartWanxiangBridgeOptions = {}): Promise<WanxiangBridgeRuntime> {
+  const secret = options.secret ?? await readBridgeSecret(options.secretPath);
+  const port = options.port ?? 17772;
+  if (!Number.isInteger(port) || port < 0 || port > 65_535) {
+    throw new AdportError('INVALID_INPUT', `Wanxiang Browser Bridge port 无效：${port}`);
+  }
+  const bridge = new WanxiangBridgeServer({ secret, port });
+  const address = await bridge.start();
+  const client = new WanxiangBrowserClient(bridge, () => ({
+    keywordReports: bridge.agent()?.capabilities.keywordReports ?? false,
+  }));
+  return { bridge, address, module: createWanxiangModule(client) };
 }
 
 export interface CreateServerOptions {

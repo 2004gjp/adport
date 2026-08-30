@@ -16,3 +16,6 @@ coverage/
 /.codex/
 /.pnpm-store/
 .vercel
+
+# 由本机安装脚本生成，内含 Browser Bridge 共享密钥。
+/packages/wanxiang/browser-agent/generated-config.js

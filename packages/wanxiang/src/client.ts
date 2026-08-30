@@ -27,11 +27,14 @@ export interface WanxiangReadClient {
 export class WanxiangBrowserClient implements WanxiangReadClient {
   constructor(
     private readonly transport: WanxiangBrowserTransport,
-    private readonly negotiatedCapabilities: WanxiangClientCapabilities,
+    private readonly negotiatedCapabilities: WanxiangClientCapabilities | (() => WanxiangClientCapabilities),
   ) {}
 
   capabilities(): WanxiangClientCapabilities {
-    return { ...this.negotiatedCapabilities };
+    const capabilities = typeof this.negotiatedCapabilities === 'function'
+      ? this.negotiatedCapabilities()
+      : this.negotiatedCapabilities;
+    return { ...capabilities };
   }
 
   async listAccounts(): Promise<WanxiangAccount[]> {
@@ -58,7 +61,7 @@ export class WanxiangBrowserClient implements WanxiangReadClient {
   }
 
   async getKeywordReport(target: WanxiangKeywordTarget & { dateRange: DateRange }): Promise<WanxiangKeywordReport> {
-    if (!this.negotiatedCapabilities.keywordReports) {
+    if (!this.capabilities().keywordReports) {
       throw new AdportError('CAPABILITY_UNAVAILABLE', 'Wanxiang Browser Agent cannot read keyword reports on this page version.');
     }
     const report = wanxiangKeywordReportSchema.parse(

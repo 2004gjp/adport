@@ -4,6 +4,32 @@ import { WanxiangProvider } from './provider.js';
 import { wanxiangTools } from './tools.js';
 
 export { DisconnectedWanxiangTransport, type WanxiangBrowserTransport, type WanxiangReadMethod } from './browser-transport.js';
+export {
+  BRIDGE_PROTOCOL,
+  assertEnvelopeFresh,
+  canonicalJson,
+  signEnvelope,
+  verifyEnvelopeSignature,
+  type BridgeAgentCapabilities,
+  type BridgeChallengeEnvelope,
+  type BridgeCommandEnvelope,
+  type BridgeCommandMethod,
+  type BridgeExecutionPhase,
+  type BridgeHeartbeatEnvelope,
+  type BridgeHelloEnvelope,
+  type BridgePhaseAckEnvelope,
+  type BridgePhaseEnvelope,
+  type BridgeResultEnvelope,
+  type SignedBridgeEnvelope,
+} from './bridge-protocol.js';
+export {
+  WanxiangBridgeServer,
+  type BridgeExecutionResult,
+  type ExecuteKeywordCommand,
+  type WanxiangBridgeAddress,
+  type WanxiangBridgeServerOptions,
+} from './bridge-server.js';
+export { defaultBridgeSecretPath, loadOrCreateBridgeSecret, readBridgeSecret } from './bridge-secret.js';
 export { WanxiangBrowserClient, type WanxiangReadClient } from './client.js';
 export { toAdportAccount, toKeywordReportRow } from './mapper.js';
 export { type BrowserEvidence } from './operation-result.js';
