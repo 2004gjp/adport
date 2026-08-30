@@ -1,3 +1,8 @@
+/*
+ * Modified for the Wanxiang AdPort fork on 2026-08-30:
+ * use a stable cross-platform filename for finding ids.
+ */
+import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { adportHome } from '../paths.js';
@@ -19,7 +24,8 @@ export class FindingsStore implements FindingsRepository {
   constructor(private readonly dir: string = path.join(adportHome(), 'findings')) {}
 
   private file(id: string): string {
-    return path.join(this.dir, `${id.replace(/[^a-zA-Z0-9_.:-]/g, '_')}.json`);
+    const digest = createHash('sha256').update(id).digest('hex');
+    return path.join(this.dir, `${digest}.json`);
   }
 
   async list(filter: { status?: FindingStatus; provider?: string } = {}): Promise<AuditFinding[]> {

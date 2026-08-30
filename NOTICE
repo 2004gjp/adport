@@ -1,0 +1,15 @@
+Wanxiang AdPort
+Copyright 2026 Wanxiang AdPort contributors
+
+This product is a derivative of AdPort:
+  https://github.com/ynnickw/adport
+
+The fork baseline is commit:
+  99f91aedae000760744f8d96cbbb6e665b2ffedf
+
+AdPort is licensed under the Apache License, Version 2.0. The complete
+license text is distributed in the LICENSE file. Wanxiang-specific changes
+are identified in modified source files and summarized in MODIFICATIONS.md.
+
+This NOTICE is supplied by the Wanxiang AdPort derivative project. The
+upstream baseline inspected above did not distribute a root NOTICE file.

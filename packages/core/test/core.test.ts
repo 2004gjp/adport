@@ -1,3 +1,7 @@
+/*
+ * Modified for the Wanxiang AdPort fork on 2026-08-30:
+ * keep POSIX mode assertions on platforms that expose POSIX permission bits.
+ */
 import { mkdtempSync, rmSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -19,13 +23,15 @@ afterEach(() => {
 });
 
 describe('CredentialStore', () => {
-  it('round-trips records and keeps the file private (0600)', async () => {
+  it('round-trips records and keeps the file private where POSIX modes are supported', async () => {
     const store = new CredentialStore();
     await store.set({ provider: 'google', source: 'byo', data: { refresh_token: 'secret' } });
     const record = await store.get('google');
     expect(record?.data.refresh_token).toBe('secret');
-    const mode = statSync(path.join(home, 'credentials.json')).mode & 0o777;
-    expect(mode).toBe(0o600);
+    if (process.platform !== 'win32') {
+      const mode = statSync(path.join(home, 'credentials.json')).mode & 0o777;
+      expect(mode).toBe(0o600);
+    }
     expect(await store.delete('google')).toBe(true);
     expect(await store.get('google')).toBeUndefined();
   });
