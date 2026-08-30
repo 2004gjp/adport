@@ -1,5 +1,5 @@
 import { AdportError } from './errors.js';
-import type { NormalizedQuery, Report } from './model.js';
+import type { EntityLevel, NormalizedQuery, Report } from './model.js';
 
 export interface Account {
   provider: string;
@@ -126,6 +126,8 @@ export interface WriteGuard {
 
 export interface ProviderCapabilities {
   serverDryRun: boolean;
+  /** Provider 能以真实数据返回的标准化报告层级。 */
+  reportLevels: readonly EntityLevel[];
 }
 
 /** A ready-to-call tool invocation (flows through the normal validate→apply gate). */
@@ -155,6 +157,18 @@ export interface AdProvider {
   applyWrite(op: WriteOperation, guard: WriteGuard, execution?: WriteExecutionContext): Promise<WriteResult>;
   /** Optional cross-platform action mappings used by the recommendation harness. */
   standardActions?(): StandardActions;
+}
+
+/** Provider 不具备所需报告能力时，在发起读取前明确失败。 */
+export function assertReportLevelSupported(provider: AdProvider, level: EntityLevel): void {
+  const supported = provider.capabilities().reportLevels;
+  if (!supported.includes(level)) {
+    throw new AdportError(
+      'CAPABILITY_UNAVAILABLE',
+      `${provider.id}: normalized ${level} reports are not available.`,
+      { provider: provider.id, capability: `report:${level}`, supportedReportLevels: supported },
+    );
+  }
 }
 
 export class ProviderRegistry {

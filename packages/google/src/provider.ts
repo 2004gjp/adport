@@ -53,7 +53,7 @@ export class GoogleAdsProvider implements AdProvider {
   constructor(private readonly client: GoogleAdsRestClient) {}
 
   capabilities(): ProviderCapabilities {
-    return { serverDryRun: true };
+    return { serverDryRun: true, reportLevels: ['account', 'campaign', 'ad_group', 'ad'] };
   }
 
   standardActions(): StandardActions {
@@ -145,6 +145,9 @@ export class GoogleAdsProvider implements AdProvider {
   }
 
   async report(query: NormalizedQuery): Promise<Report> {
+    if (query.level === 'keyword') {
+      throw new AdportError('CAPABILITY_UNAVAILABLE', 'google: normalized keyword reports are not available in this provider version');
+    }
     const range = resolveDateRange(query.dateRange);
     const resource = LEVEL_RESOURCE[query.level];
     const accountIds =
@@ -230,6 +233,8 @@ export class GoogleAdsProvider implements AdProvider {
         entity = { level: 'ad', id: String(adGroupAd.ad?.id ?? ''), name: `ad ${adGroupAd.ad?.id ?? '?'}`, status: adGroupAd.status };
         break;
       }
+      default:
+        throw new AdportError('CAPABILITY_UNAVAILABLE', `google: unsupported normalized report level ${query.level}`);
     }
     return {
       provider: this.id,

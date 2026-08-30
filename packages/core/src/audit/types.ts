@@ -1,4 +1,4 @@
-import type { DateRange, MetricName, ReportRow } from '../model.js';
+import type { DateRange, EntityLevel, MetricName, ReportRow } from '../model.js';
 import type { StandardAction, StandardActions } from '../provider.js';
 
 export type FindingSeverity = 'info' | 'warn' | 'critical';
@@ -55,7 +55,9 @@ export interface RuleFinding {
 export interface RuleContext {
   provider: string;
   accountId: string;
-  /** Campaign-level normalized rows for this account over the range. */
+  /** 当前规则包声明的实体层级。 */
+  level: EntityLevel;
+  /** 指定日期范围内，该账号和规则包层级对应的标准化数据。 */
   rows: ReportRow[];
   range: DateRange;
   /** Provider-declared action mappings (may be empty). */
@@ -75,6 +77,11 @@ export interface Rule {
 export interface RulePack {
   name: string;
   version: string;
+  /** 规则包运行任何规则前必须满足的只读数据契约。 */
+  requirements: {
+    level: EntityLevel;
+    metrics: MetricName[];
+  };
   rules: Rule[];
   /** Default thresholds; merged with per-run overrides. */
   defaults: Record<string, number>;

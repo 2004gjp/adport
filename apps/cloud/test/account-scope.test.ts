@@ -5,7 +5,7 @@ import { AccountScopedProvider, createAccountScopeAuthorizer } from '@/lib/cloud
 function provider(): AdProvider {
   return {
     id: 'google',
-    capabilities: () => ({ serverDryRun: true }),
+    capabilities: () => ({ serverDryRun: true, reportLevels: ['campaign'] }),
     listAccounts: vi.fn(async () => [
       { provider: 'google', id: '1234567890', name: 'Active' },
       { provider: 'google', id: '9999999999', name: 'Inactive' },

@@ -104,7 +104,7 @@ export function buildProgram(io: ProgramIO = defaultIO): Command {
     .command('report')
     .description('Normalized cross-platform performance report')
     .option('--provider <id>', 'Limit to one provider')
-    .option('--level <level>', 'account | campaign | ad_group | ad', 'campaign')
+    .option('--level <level>', 'account | campaign | ad_group | ad | keyword', 'campaign')
     .option('--metrics <list>', 'Comma-separated metrics', 'spend,impressions,clicks,conversions')
     .option('--range <range>', 'Preset (last_7_days, ...) or START..END', 'last_7_days')
     .option('--limit <n>', 'Max rows', '100')

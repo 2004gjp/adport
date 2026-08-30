@@ -59,7 +59,7 @@ export class RedditAdsProvider implements AdProvider {
   constructor(private readonly client: RedditAdsClient) {}
 
   capabilities(): ProviderCapabilities {
-    return { serverDryRun: false };
+    return { serverDryRun: false, reportLevels: ['account', 'campaign', 'ad_group', 'ad'] };
   }
 
   standardActions(): StandardActions {
@@ -92,6 +92,9 @@ export class RedditAdsProvider implements AdProvider {
   }
 
   async report(query: NormalizedQuery): Promise<Report> {
+    if (query.level === 'keyword') {
+      throw new AdportError('CAPABILITY_UNAVAILABLE', 'reddit: normalized keyword reports are not available');
+    }
     const range = resolveDateRange(query.dateRange);
     const accountIds = query.accountIds ?? (await this.listAccounts()).map((account) => account.id);
     const rows: ReportRow[] = [];

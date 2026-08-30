@@ -12,7 +12,7 @@ export const METRICS = [
 ] as const;
 export type MetricName = (typeof METRICS)[number];
 
-export const ENTITY_LEVELS = ['account', 'campaign', 'ad_group', 'ad'] as const;
+export const ENTITY_LEVELS = ['account', 'campaign', 'ad_group', 'ad', 'keyword'] as const;
 export type EntityLevel = (typeof ENTITY_LEVELS)[number];
 
 export const DATE_PRESETS = ['today', 'yesterday', 'last_7_days', 'last_30_days', 'this_month'] as const;

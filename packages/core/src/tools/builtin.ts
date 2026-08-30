@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { DATE_PRESETS, ENTITY_LEVELS, METRICS, type NormalizedQuery, type ReportRow } from '../model.js';
-import { selectConnectedProviders, type Account } from '../provider.js';
+import { assertReportLevelSupported, selectConnectedProviders, type Account } from '../provider.js';
 import { defineTool, type AnyToolDefinition } from './registry.js';
 
 const dateRangeSchema = z.union([
@@ -66,6 +66,7 @@ export function builtinTools(): AnyToolDefinition[] {
         const errors: Array<{ provider: string; message: string }> = [];
         for (const provider of providers) {
           try {
+            assertReportLevelSupported(provider, query.level);
             const report = await provider.report(query);
             rows.push(...report.rows);
           } catch (error) {

@@ -52,3 +52,16 @@ or real-account operation is changed in PR0.
   Windows-safe reader gate while a writer owns the file.
 - Preserved settled apply-request replay after hosted retention removes the
   consumed pending token, without reopening Provider execution.
+
+## PR2 — 万相台关键词只读契约
+
+- 将 `keyword` 增加为核心标准化实体层级。
+- Provider 明确声明可返回的报告层级；能力缺失时返回
+  `CAPABILITY_UNAVAILABLE`，不再以空数组或零值伪装成功。
+- 规则包声明所需实体层级和指标，审计引擎不再硬编码 campaign 查询。
+- 新增 `packages/wanxiang`，提供账号、计划、关键词、当前出价和关键词报告的
+  只读 Provider、工具、schema、mapper 与 Browser Transport 接缝。
+- 第一版只读契约使用账号、计划、单元、关键词四层身份主动定位，并拒绝页面
+  身份错配或缺失指标。
+- 本阶段没有 WebSocket 连接、Chrome 插件改动或万相台写入入口；写方法明确
+  返回能力不可用。

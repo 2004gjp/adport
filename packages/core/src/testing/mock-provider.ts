@@ -68,7 +68,7 @@ export class MockProvider implements AdProvider {
   private accounts: MockAccount[] = seedAccounts();
 
   capabilities(): ProviderCapabilities {
-    return { serverDryRun: false };
+    return { serverDryRun: false, reportLevels: ['campaign'] };
   }
 
   standardActions(): StandardActions {
@@ -89,6 +89,9 @@ export class MockProvider implements AdProvider {
   }
 
   async report(query: NormalizedQuery): Promise<Report> {
+    if (query.level !== 'campaign') {
+      throw new AdportError('CAPABILITY_UNAVAILABLE', 'mock: only campaign reports are available');
+    }
     const range = resolveDateRange(query.dateRange);
     const days = rangeDayCount(range);
     const rows: ReportRow[] = [];

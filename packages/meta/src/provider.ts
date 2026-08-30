@@ -83,7 +83,7 @@ export class MetaAdsProvider implements AdProvider {
   constructor(private readonly client: MetaGraphClient) {}
 
   capabilities(): ProviderCapabilities {
-    return { serverDryRun: true };
+    return { serverDryRun: true, reportLevels: ['account', 'campaign', 'ad_group', 'ad'] };
   }
 
   standardActions(): StandardActions {
@@ -164,6 +164,9 @@ export class MetaAdsProvider implements AdProvider {
   }
 
   async report(query: NormalizedQuery): Promise<Report> {
+    if (query.level === 'keyword') {
+      throw new AdportError('CAPABILITY_UNAVAILABLE', 'meta: normalized keyword reports are not available');
+    }
     const range = resolveDateRange(query.dateRange);
     const level = INSIGHTS_LEVEL[query.level];
     const accountIds = query.accountIds ?? (await this.listAccounts()).map((a) => a.id);

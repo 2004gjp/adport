@@ -101,6 +101,10 @@ const negativeRoas: Rule = {
 export const corePerformancePack: RulePack = {
   name: 'core-performance',
   version: '0.1.0',
+  requirements: {
+    level: 'campaign',
+    metrics: ['spend', 'impressions', 'clicks', 'conversions', 'conversion_value', 'ctr', 'cpc', 'cpa', 'roas'],
+  },
   rules: [zeroConversionSpend, lowCtr, cpaOutlier, negativeRoas],
   defaults: {
     zero_conversion_min_spend: 50,
