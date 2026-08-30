@@ -28,3 +28,7 @@ or real-account operation is changed in PR0.
   request deduplication, attempts, fencing, leases and durable write permits.
 - Added a durable pre-write callback to existing API Provider mutation paths;
   no Wanxiang browser write is connected in this PR.
+- Froze operation + guard + preview as the immutable approval snapshot, reused
+  duplicate approvals, and added fresh-preview conflict detection before every attempt.
+- Added target-scoped execution ownership, retryable ledger-to-audit projection,
+  finding-bound terminal replay, and retention-safe UNKNOWN fences.

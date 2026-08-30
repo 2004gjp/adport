@@ -5,6 +5,11 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { AuditRunner } from '../src/audit/runner.js';
 import { FindingsStore } from '../src/audit/store.js';
 import { createContext } from '../src/context.js';
+import { AuditLog } from '../src/policy/audit.js';
+import { PolicyEngine } from '../src/policy/engine.js';
+import { SqliteOperationLedger } from '../src/policy/ledger.js';
+import { PendingStore } from '../src/policy/pending.js';
+import { policySchema } from '../src/policy/policy.js';
 
 let home: string;
 
@@ -76,11 +81,25 @@ describe('recommendation tools', () => {
     // Step 2: apply with the token — campaign pauses, finding flips to applied.
     const second = (await registry.call(
       'recommendation_apply',
-      { finding_id: finding.id, pending_operation_id: first.result.pending_operation_id },
+      {
+        finding_id: finding.id,
+        pending_operation_id: first.result.pending_operation_id,
+        apply_request_id: 'finding-success-request',
+      },
       ctx,
     )) as { result: { status: string } };
     expect(second.result.status).toBe('succeeded');
     expect((await new FindingsStore().get(finding.id))!.status).toBe('applied');
+    const replay = (await registry.call(
+      'recommendation_apply',
+      {
+        finding_id: finding.id,
+        pending_operation_id: first.result.pending_operation_id,
+        apply_request_id: 'finding-success-request',
+      },
+      ctx,
+    )) as { result: { status: string } };
+    expect(replay.result.status).toBe('succeeded');
 
     const campaigns = (await registry.call('mock_list_campaigns', { account_id: 'mock-1' }, ctx)) as {
       campaigns: Array<{ id: string; status: string }>;
@@ -145,8 +164,72 @@ describe('recommendation tools', () => {
 
     expect(result.result.status).toBe('unknown');
     expect((await new FindingsStore().get(finding.id))!.status).toBe('manual_review');
+    const replay = (await registry.call(
+      'recommendation_apply',
+      {
+        finding_id: finding.id,
+        pending_operation_id: preview.result.pending_operation_id,
+        apply_request_id: 'apply-request-unknown',
+      },
+      ctx,
+    )) as { result: { status: string } };
+    expect(replay.result.status).toBe('unknown');
     await expect(registry.call('recommendation_apply', { finding_id: finding.id }, ctx)).rejects.toThrow(
       /manual_review/,
     );
+  });
+
+  it('write_intent 后崩溃恢复会补投审计并把关联建议投影为待核对', async () => {
+    const ledger = new SqliteOperationLedger(path.join(home, 'recovery-projection.sqlite'));
+    const audit = new AuditLog();
+    const engine = new PolicyEngine(policySchema.parse({}), new PendingStore(), audit, ledger);
+    const { ctx, registry } = await createContext({ includeMock: true, engine });
+    await registry.call('audit_run', {}, ctx);
+    const listed = (await registry.call('recommendations_list', {}, ctx)) as {
+      findings: Array<{ id: string; ruleId: string }>;
+    };
+    const finding = listed.findings.find((item) => item.ruleId === 'zero-conversion-spend')!;
+    await registry.call('recommendation_apply', { finding_id: finding.id }, ctx);
+    const bound = (await new FindingsStore().get(finding.id))!.execution!;
+    const startedAt = new Date(Date.now() - 5_000);
+    const claim = await ledger.claimAttempt({
+      operationId: bound.operationId,
+      applyRequestId: 'crashed-finding-request',
+      now: startedAt,
+      leaseTtlMs: 1_000,
+    });
+    await ledger.issueWritePermit({
+      operationId: bound.operationId,
+      attemptId: claim.attempt.attemptId,
+      fencingToken: claim.attempt.fencingToken,
+      evidence: {
+        kind: 'browser',
+        observedAt: new Date(startedAt.getTime() + 500).toISOString(),
+        facts: { phase: 'pre_read_verified', currentBid: 0.23 },
+      },
+      now: new Date(startedAt.getTime() + 500),
+    });
+
+    const projected = (await registry.call(
+      'recommendations_list',
+      { status: 'manual_review' },
+      ctx,
+    )) as { findings: Array<{ id: string; execution?: { resultStatus?: string } }> };
+
+    expect(projected.findings).toContainEqual(
+      expect.objectContaining({
+        id: finding.id,
+        execution: expect.objectContaining({ resultStatus: 'unknown' }),
+      }),
+    );
+    expect(await audit.read()).toContainEqual(
+      expect.objectContaining({
+        event: 'execution_result',
+        operationId: bound.operationId,
+        resultStatus: 'unknown',
+      }),
+    );
+    await registry.call('recommendations_list', { status: 'manual_review' }, ctx);
+    expect((await audit.read()).filter((entry) => entry.operationId === bound.operationId)).toHaveLength(2);
   });
 });

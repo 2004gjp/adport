@@ -281,6 +281,7 @@ export async function recordAudit(
        ${entry.operationId ?? null}, ${entry.attemptId ?? null}, ${entry.applyRequestId ?? null},
        ${entry.resultStatus ?? null}, ${entry.summary},
        ${entry.details === undefined ? null : db().json(entry.details as never)})
+    on conflict do nothing
   `;
 }
 
@@ -369,10 +370,12 @@ export class PostgresPendingStore {
   async put(operation: PendingOperation): Promise<void> {
     await db()`
       insert into public.pending_operations
-        (id, operation_id, organization_id, provider, operation_hash, operation, preview, created_by, created_at, expires_at)
+        (id, operation_id, organization_id, provider, approval_hash, operation_hash, operation, guard,
+         preview, created_by, created_at, expires_at)
       values
-        (${operation.id}, ${operation.operationId}, ${this.principal.organizationId}, ${operation.provider}, ${operation.opHash},
-         ${db().json(operation.op as never)}, ${db().json(operation.preview as never)},
+        (${operation.id}, ${operation.operationId}, ${this.principal.organizationId}, ${operation.provider},
+         ${operation.approvalHash}, ${operation.opHash}, ${db().json(operation.op as never)},
+         ${db().json(operation.guard as never)}, ${db().json(operation.preview as never)},
          ${this.principal.userId ?? null}, ${operation.createdAt}, ${operation.expiresAt})
     `;
   }
@@ -382,13 +385,15 @@ export class PostgresPendingStore {
       id: string;
       operationId: string;
       provider: string;
+      approvalHash: string;
       operationHash: string;
       operation: PendingOperation['op'];
+      guard: PendingOperation['guard'];
       preview: PendingOperation['preview'];
       createdAt: Date;
       expiresAt: Date;
     }>>`
-      select id, operation_id, provider, operation_hash, operation, preview, created_at, expires_at
+      select id, operation_id, provider, approval_hash, operation_hash, operation, guard, preview, created_at, expires_at
       from public.pending_operations
       where id = ${id} and organization_id = ${this.principal.organizationId} and consumed_at is null
       limit 1
@@ -399,8 +404,10 @@ export class PostgresPendingStore {
       id: row.id,
       operationId: row.operationId,
       provider: row.provider,
+      approvalHash: row.approvalHash,
       opHash: row.operationHash,
       op: row.operation,
+      guard: row.guard,
       preview: row.preview,
       createdAt: row.createdAt.toISOString(),
       expiresAt: row.expiresAt.toISOString(),

@@ -15,6 +15,7 @@ function operation(overrides: Partial<OperationRecord> = {}): OperationRecord {
     tool: 'wanxiang_update_keyword_bid',
     accountId: 'account-1',
     targetKey: 'wanxiang:account-1:plan-1:unit-1:keyword-1:bid',
+    approvalHash: 'approval-hash-1',
     opHash: 'hash-1',
     op: {
       tool: 'wanxiang_update_keyword_bid',
@@ -24,6 +25,7 @@ function operation(overrides: Partial<OperationRecord> = {}): OperationRecord {
       targetKey: 'wanxiang:account-1:plan-1:unit-1:keyword-1:bid',
       payload: { keyword_id: 'keyword-1', expected_bid: 0.23, target_bid: 0.31 },
     },
+    guard: { forcePausedCreation: true },
     preview: {
       summary: '关键词出价 0.23 → 0.31',
       changes: ['bid 0.23 → 0.31'],
@@ -67,6 +69,30 @@ describe('SQLite Operation Ledger', () => {
     expect(replay.attempt.fencingToken).toBe(first.attempt.fencingToken);
   });
 
+  it('apply_request_id 一经领取就绑定原 operation 和重试参数', async () => {
+    await ledger.registerOperation(operation());
+    await ledger.registerOperation(
+      operation({
+        operationId: 'operation-2',
+        pendingId: 'pending-2',
+        approvalHash: 'approval-hash-2',
+        opHash: 'hash-2',
+      }),
+    );
+    await ledger.claimAttempt({ operationId: 'operation-1', applyRequestId: 'request-1' });
+
+    await expect(
+      ledger.claimAttempt({ operationId: 'operation-2', applyRequestId: 'request-1' }),
+    ).rejects.toMatchObject({ code: 'PENDING_MISMATCH' });
+    await expect(
+      ledger.claimAttempt({
+        operationId: 'operation-1',
+        applyRequestId: 'request-1',
+        retryOfAttemptId: 'invented-retry',
+      }),
+    ).rejects.toMatchObject({ code: 'PENDING_MISMATCH' });
+  });
+
   it('保存许可先持久化并拒绝过期 fencing token', async () => {
     await ledger.registerOperation(operation());
     const claim = await ledger.claimAttempt({ operationId: 'operation-1', applyRequestId: 'request-1' });
@@ -100,6 +126,31 @@ describe('SQLite Operation Ledger', () => {
 
     expect(await ledger.hasWriteIntent(claim.attempt.attemptId)).toBe(true);
     expect(replay).toEqual(permit);
+  });
+
+  it('已签发的保存许可仍绑定原 operation，不能借 attempt_id 串用', async () => {
+    await ledger.registerOperation(operation());
+    const claim = await ledger.claimAttempt({ operationId: 'operation-1', applyRequestId: 'request-1' });
+    const evidence = {
+      kind: 'browser',
+      observedAt: '2026-08-30T00:01:00.000Z',
+      facts: { phase: 'pre_read_verified', currentBid: 0.23 },
+    };
+    await ledger.issueWritePermit({
+      operationId: 'operation-1',
+      attemptId: claim.attempt.attemptId,
+      fencingToken: claim.attempt.fencingToken,
+      evidence,
+    });
+
+    await expect(
+      ledger.issueWritePermit({
+        operationId: 'operation-2',
+        attemptId: claim.attempt.attemptId,
+        fencingToken: claim.attempt.fencingToken,
+        evidence,
+      }),
+    ).rejects.toMatchObject({ code: 'POLICY_VIOLATION' });
   });
 
   it('只有明确的保存前 not_applied 才能用新请求显式重试', async () => {
@@ -177,7 +228,12 @@ describe('SQLite Operation Ledger', () => {
     });
 
     await ledger.registerOperation(
-      operation({ operationId: 'operation-2', pendingId: 'pending-2', opHash: 'hash-2' }),
+      operation({
+        operationId: 'operation-2',
+        pendingId: 'pending-2',
+        approvalHash: 'approval-hash-2',
+        opHash: 'hash-2',
+      }),
     );
     await expect(
       ledger.claimAttempt({ operationId: 'operation-2', applyRequestId: 'request-2' }),
@@ -236,6 +292,15 @@ describe('SQLite Operation Ledger', () => {
 
     const recovered = await ledger.recoverExpiredAttempts(new Date('2026-08-30T00:00:02.000Z'));
     expect(recovered[0]).toMatchObject({ status: 'unknown', executorState: 'isolated' });
+    await expect(
+      ledger.issueWritePermit({
+        operationId: 'operation-1',
+        attemptId: first.attempt.attemptId,
+        fencingToken: first.attempt.fencingToken,
+        evidence: preWriteFailure.evidence,
+        now: new Date('2026-08-30T00:00:03.000Z'),
+      }),
+    ).rejects.toMatchObject({ code: 'POLICY_VIOLATION' });
     await expect(
       ledger.claimAttempt({
         operationId: 'operation-1',

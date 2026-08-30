@@ -36,6 +36,7 @@ export {
 } from './provider.js';
 export {
   type AuditFinding,
+  type FindingExecution,
   type FindingSeverity,
   type FindingStatus,
   type Rule,
@@ -58,9 +59,11 @@ export {
   type LedgerEvent,
   type OperationLedger,
   type OperationRecord,
+  type OperationState,
 } from './policy/ledger.js';
 export {
   PolicyEngine,
+  hashApproval,
   hashOperation,
   type ApplyOutcome,
   type ApplyRequest,

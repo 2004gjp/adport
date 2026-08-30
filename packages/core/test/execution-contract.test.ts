@@ -2,8 +2,10 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createContext } from '../src/context.js';
 import { AuditLog } from '../src/policy/audit.js';
 import { PolicyEngine } from '../src/policy/engine.js';
+import { SqliteOperationLedger } from '../src/policy/ledger.js';
 import { PendingStore } from '../src/policy/pending.js';
 import { policySchema } from '../src/policy/policy.js';
 import type { AdProvider, WriteExecutionContext, WriteOperation } from '../src/provider.js';
@@ -32,6 +34,208 @@ afterEach(() => {
 });
 
 describe('可靠执行结果传播', () => {
+  it('相同批准快照的重复预览复用一个 operation', async () => {
+    const provider = new MockProvider();
+    const engine = new PolicyEngine(policySchema.parse({}), new PendingStore(), new AuditLog());
+    const op = { ...operation(), targetKey: 'mock:mock-1:campaign:c1:budget' };
+
+    const first = await engine.validate(provider, op);
+    const duplicate = await engine.validate(provider, op);
+
+    expect(duplicate.operationId).toBe(first.operationId);
+    expect(duplicate.pendingOperationId).toBe(first.pendingOperationId);
+    expect(duplicate.preview).toEqual(first.preview);
+  });
+
+  it('apply 使用用户批准时冻结的 guard，不因策略放宽而改变实际写入', async () => {
+    const provider = new MockProvider();
+    const policy = policySchema.parse({ paused_creation: true });
+    const engine = new PolicyEngine(policy, new PendingStore(), new AuditLog());
+    const op: WriteOperation = {
+      tool: 'mock_create_campaign',
+      provider: 'mock',
+      accountId: 'mock-1',
+      kind: 'create',
+      targetKey: 'mock:mock-1:campaign:create:guard-freeze',
+      payload: { name: 'Guard Freeze', daily_budget_micros: 1_000_000, status: 'ENABLED' },
+    };
+    const preview = await engine.validate(provider, op);
+    policy.paused_creation = false;
+
+    const applied = await engine.apply(provider, op, preview.pendingOperationId, {
+      applyRequestId: 'apply-request-guard-freeze',
+    });
+
+    expect(applied.status).toBe('succeeded');
+    expect(provider.listCampaigns('mock-1').find((campaign) => campaign.name === 'Guard Freeze')?.status).toBe(
+      'PAUSED',
+    );
+  });
+
+  it('显式重试先重新读取批准快照，当前值漂移则 conflict 且不再次写入', async () => {
+    const base = new MockProvider();
+    let drifted = false;
+    const approvedPreview = {
+      summary: '关键词出价 0.23 → 0.31',
+      changes: ['bid 0.23 → 0.31'],
+      coercions: [],
+      budgetDeltas: [],
+      serverValidated: false,
+    };
+    const previewWrite = vi.fn(async () => drifted
+      ? { ...approvedPreview, summary: '关键词出价 0.27 → 0.31', changes: ['bid 0.27 → 0.31'] }
+      : approvedPreview);
+    const applyWrite = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('editor missing before write'))
+      .mockImplementationOnce(async (_op, _guard, execution: WriteExecutionContext) => {
+        await execution.beforeWrite({
+          kind: 'browser',
+          observedAt: '2026-08-30T00:02:00.000Z',
+          facts: { phase: 'pre_read_verified', currentBid: 0.27 },
+        });
+        return {
+          status: 'succeeded',
+          applied: true,
+          resourceIds: ['keyword-1'],
+          evidence: {
+            kind: 'browser',
+            observedAt: '2026-08-30T00:02:01.000Z',
+            facts: { phase: 'post_read_verified', currentBid: 0.31 },
+          },
+        };
+      });
+    const provider = Object.assign(base, { previewWrite, applyWrite }) as unknown as AdProvider;
+    const engine = new PolicyEngine(policySchema.parse({}), new PendingStore(), new AuditLog());
+    const op: WriteOperation = {
+      tool: 'wanxiang_update_keyword_bid',
+      provider: 'mock',
+      accountId: 'mock-1',
+      kind: 'update',
+      targetKey: 'wanxiang:account-1:plan-1:unit-1:keyword-1:bid',
+      payload: { keyword_id: 'keyword-1', expected_bid: 0.23, target_bid: 0.31 },
+    };
+    const preview = await engine.validate(provider, op);
+    const first = await engine.apply(provider, op, preview.pendingOperationId, {
+      applyRequestId: 'apply-request-prewrite-failure',
+    });
+    expect(first.status).toBe('not_applied');
+    drifted = true;
+
+    const retry = await engine.apply(provider, op, preview.pendingOperationId, {
+      applyRequestId: 'apply-request-retry-after-drift',
+      retryOfAttemptId: first.attemptId,
+    });
+
+    expect(retry).toMatchObject({ status: 'conflict', result: { status: 'conflict', applied: false } });
+    expect(applyWrite).toHaveBeenCalledTimes(1);
+    expect(previewWrite).toHaveBeenCalledTimes(3);
+  });
+
+  it('同一目标同时只能有一个 executing operation', async () => {
+    const base = new MockProvider();
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let entered!: () => void;
+    const firstEntered = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const applyWrite = vi.fn(async (op: WriteOperation, _guard, execution: WriteExecutionContext) => {
+      if (op.payload.daily_budget_micros === 12_000_000) {
+        entered();
+        await blocked;
+      }
+      await execution.beforeWrite({
+        kind: 'provider_request_intent',
+        observedAt: new Date().toISOString(),
+        facts: { provider: 'mock', tool: op.tool },
+      });
+      return {
+        status: 'succeeded' as const,
+        applied: true as const,
+        resourceIds: ['c1'],
+        evidence: {
+          kind: 'provider_response',
+          observedAt: new Date().toISOString(),
+          facts: { resourceIds: ['c1'] },
+        },
+      };
+    });
+    const provider = Object.assign(base, { applyWrite }) as unknown as AdProvider;
+    const engine = new PolicyEngine(policySchema.parse({}), new PendingStore(), new AuditLog());
+    const firstOp = {
+      ...operation(),
+      targetKey: 'mock:mock-1:campaign:c1:budget',
+    };
+    const secondOp = {
+      ...firstOp,
+      payload: { campaign_id: 'c1', daily_budget_micros: 12_400_000 },
+    };
+    const firstPreview = await engine.validate(provider, firstOp);
+    const secondPreview = await engine.validate(provider, secondOp);
+    const firstPromise = engine.apply(provider, firstOp, firstPreview.pendingOperationId, {
+      applyRequestId: 'target-owner-first',
+    });
+    await firstEntered;
+
+    await expect(
+      engine.apply(provider, secondOp, secondPreview.pendingOperationId, {
+        applyRequestId: 'target-owner-second',
+      }),
+    ).rejects.toThrow(/target.*executing/i);
+    expect(applyWrite).toHaveBeenCalledTimes(1);
+
+    release();
+    await expect(firstPromise).resolves.toMatchObject({ status: 'succeeded' });
+  });
+
+  it('默认 targetKey 隔离到实体字段，不扩散到同账户的其他实体', async () => {
+    const { ctx, registry } = await createContext({ includeMock: true });
+    const provider = ctx.providers.get('mock');
+    const applyWrite = provider.applyWrite.bind(provider);
+    provider.applyWrite = async (_op, _guard, execution) => {
+      await execution?.beforeWrite({
+        kind: 'provider_request_intent',
+        observedAt: new Date().toISOString(),
+        facts: { provider: 'mock', tool: 'mock_set_budget' },
+      });
+      return {
+        status: 'unknown',
+        applied: null,
+        evidence: {
+          kind: 'provider_response',
+          observedAt: new Date().toISOString(),
+          facts: { outcome: 'timeout_after_request' },
+        },
+      };
+    };
+    const firstInput = { account_id: 'mock-1', campaign_id: 'c1', daily_budget_micros: 12_000_000 };
+    const firstPreview = (await registry.call('mock_set_budget', firstInput, ctx)) as {
+      pending_operation_id: string;
+    };
+    const first = (await registry.call(
+      'mock_set_budget',
+      { ...firstInput, pending_operation_id: firstPreview.pending_operation_id },
+      ctx,
+    )) as { status: string };
+    expect(first.status).toBe('unknown');
+
+    provider.applyWrite = applyWrite;
+    const secondInput = { account_id: 'mock-1', campaign_id: 'c2', daily_budget_micros: 24_000_000 };
+    const secondPreview = (await registry.call('mock_set_budget', secondInput, ctx)) as {
+      pending_operation_id: string;
+    };
+    const second = (await registry.call(
+      'mock_set_budget',
+      { ...secondInput, pending_operation_id: secondPreview.pending_operation_id },
+      ctx,
+    )) as { status: string };
+
+    expect(second.status).toBe('succeeded');
+  });
+
   it('UNKNOWN 保留证据且重复 apply_request_id 不会再次调用 Provider', async () => {
     const base = new MockProvider();
     const evidence = {
@@ -255,7 +459,8 @@ describe('可靠执行结果传播', () => {
     expect(first.status).toBe('succeeded');
     expect(replay).toEqual(first);
     expect(applyWrite).toHaveBeenCalledTimes(1);
-    expect(audit.append).toHaveBeenCalledTimes(2);
+    // validated + failed initial export + failed replay-time export retry
+    expect(audit.append).toHaveBeenCalledTimes(3);
   });
 
   it('apply_request_id 重放时仍核对原 operation，不能借旧请求改参数', async () => {
@@ -342,5 +547,66 @@ describe('可靠执行结果传播', () => {
     expect(result.status).toBe('unknown');
     expect(JSON.stringify(result)).not.toContain('must-not-persist');
     expect(JSON.stringify(await audit.read())).not.toContain('must-not-persist');
+  });
+
+  it('租约恢复先结算时返回账本终态，不让旧执行结果覆盖或冒泡失败', async () => {
+    const base = new MockProvider();
+    const provider = Object.assign(base, {
+      applyWrite: vi.fn(async (_op, _guard, execution: WriteExecutionContext) => {
+        await execution.beforeWrite({
+          kind: 'browser',
+          observedAt: '2026-08-30T00:09:00.000Z',
+          facts: { phase: 'pre_read_verified', currentBid: 0.23 },
+        });
+        return {
+          status: 'succeeded' as const,
+          applied: true as const,
+          resourceIds: ['c1'],
+          evidence: {
+            kind: 'browser',
+            observedAt: '2026-08-30T00:09:01.000Z',
+            facts: { phase: 'post_read_verified', currentBid: 0.31 },
+          },
+        };
+      }),
+    }) as unknown as AdProvider;
+    const ledger = new SqliteOperationLedger(path.join(home, 'race-ledger.sqlite'));
+    const settle = ledger.settleAttempt.bind(ledger);
+    vi.spyOn(ledger, 'settleAttempt').mockImplementationOnce(async (input) => {
+      await settle({
+        ...input,
+        result: {
+          status: 'unknown',
+          applied: null,
+          evidence: {
+            kind: 'control_plane_recovery',
+            observedAt: '2026-08-30T00:09:00.500Z',
+            facts: { previousPhase: 'write_intent', oldExecutorIsolated: true },
+          },
+        },
+      });
+      return settle(input);
+    });
+    const engine = new PolicyEngine(
+      policySchema.parse({}),
+      new PendingStore(),
+      new AuditLog(),
+      ledger,
+    );
+    const op = operation();
+    const preview = await engine.validate(provider, op);
+
+    const result = await engine.apply(provider, op, preview.pendingOperationId, {
+      applyRequestId: 'apply-request-raced-by-recovery',
+    });
+
+    expect(result).toMatchObject({
+      status: 'unknown',
+      result: {
+        status: 'unknown',
+        applied: null,
+        evidence: { kind: 'control_plane_recovery' },
+      },
+    });
   });
 });

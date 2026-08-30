@@ -393,10 +393,10 @@ export type Database = {
         Relationships: [
           {
             foreignKeyName: "operation_attempts_operation_id_fkey"
-            columns: ["operation_id"]
+            columns: ["organization_id", "operation_id"]
             isOneToOne: false
             referencedRelation: "operation_ledger"
-            referencedColumns: ["operation_id"]
+            referencedColumns: ["organization_id", "operation_id"]
           },
           {
             foreignKeyName: "operation_attempts_organization_id_fkey"
@@ -407,10 +407,10 @@ export type Database = {
           },
           {
             foreignKeyName: "operation_attempts_retry_of_attempt_id_fkey"
-            columns: ["retry_of_attempt_id"]
+            columns: ["organization_id", "retry_of_attempt_id"]
             isOneToOne: false
             referencedRelation: "operation_attempts"
-            referencedColumns: ["attempt_id"]
+            referencedColumns: ["organization_id", "attempt_id"]
           },
         ]
       }
@@ -447,11 +447,18 @@ export type Database = {
         }
         Relationships: [
           {
+            foreignKeyName: "operation_events_attempt_id_fkey"
+            columns: ["organization_id", "attempt_id"]
+            isOneToOne: false
+            referencedRelation: "operation_attempts"
+            referencedColumns: ["organization_id", "attempt_id"]
+          },
+          {
             foreignKeyName: "operation_events_operation_id_fkey"
-            columns: ["operation_id"]
+            columns: ["organization_id", "operation_id"]
             isOneToOne: false
             referencedRelation: "operation_ledger"
-            referencedColumns: ["operation_id"]
+            referencedColumns: ["organization_id", "operation_id"]
           },
           {
             foreignKeyName: "operation_events_organization_id_fkey"
@@ -465,6 +472,8 @@ export type Database = {
       operation_ledger: {
         Row: {
           account_id: string
+          active_approval_hash: string | null
+          approval_hash: string
           created_at: string
           current_attempt_id: string | null
           expires_at: string
@@ -473,15 +482,18 @@ export type Database = {
           operation_hash: string
           operation_id: string
           organization_id: string
-          pending_id: string
+          pending_id: string | null
           preview: Json
           provider: string
+          guard: Json
           status: string
           target_key: string
           tool: string
         }
         Insert: {
           account_id: string
+          active_approval_hash?: string | null
+          approval_hash: string
           created_at: string
           current_attempt_id?: string | null
           expires_at: string
@@ -490,15 +502,18 @@ export type Database = {
           operation_hash: string
           operation_id: string
           organization_id: string
-          pending_id: string
+          pending_id?: string | null
           preview: Json
           provider: string
+          guard: Json
           status: string
           target_key: string
           tool: string
         }
         Update: {
           account_id?: string
+          active_approval_hash?: string | null
+          approval_hash?: string
           created_at?: string
           current_attempt_id?: string | null
           expires_at?: string
@@ -507,9 +522,10 @@ export type Database = {
           operation_hash?: string
           operation_id?: string
           organization_id?: string
-          pending_id?: string
+          pending_id?: string | null
           preview?: Json
           provider?: string
+          guard?: Json
           status?: string
           target_key?: string
           tool?: string
@@ -517,10 +533,10 @@ export type Database = {
         Relationships: [
           {
             foreignKeyName: "operation_ledger_current_attempt_fkey"
-            columns: ["current_attempt_id"]
+            columns: ["organization_id", "current_attempt_id"]
             isOneToOne: false
             referencedRelation: "operation_attempts"
-            referencedColumns: ["attempt_id"]
+            referencedColumns: ["organization_id", "attempt_id"]
           },
           {
             foreignKeyName: "operation_ledger_organization_id_fkey"
@@ -566,17 +582,17 @@ export type Database = {
         Relationships: [
           {
             foreignKeyName: "operation_target_fences_attempt_id_fkey"
-            columns: ["attempt_id"]
+            columns: ["organization_id", "attempt_id"]
             isOneToOne: false
             referencedRelation: "operation_attempts"
-            referencedColumns: ["attempt_id"]
+            referencedColumns: ["organization_id", "attempt_id"]
           },
           {
             foreignKeyName: "operation_target_fences_operation_id_fkey"
-            columns: ["operation_id"]
+            columns: ["organization_id", "operation_id"]
             isOneToOne: false
             referencedRelation: "operation_ledger"
-            referencedColumns: ["operation_id"]
+            referencedColumns: ["organization_id", "operation_id"]
           },
           {
             foreignKeyName: "operation_target_fences_organization_id_fkey"
@@ -615,10 +631,10 @@ export type Database = {
         Relationships: [
           {
             foreignKeyName: "operation_write_permits_attempt_id_fkey"
-            columns: ["attempt_id"]
+            columns: ["organization_id", "attempt_id"]
             isOneToOne: true
             referencedRelation: "operation_attempts"
-            referencedColumns: ["attempt_id"]
+            referencedColumns: ["organization_id", "attempt_id"]
           },
           {
             foreignKeyName: "operation_write_permits_organization_id_fkey"
@@ -852,10 +868,12 @@ export type Database = {
       }
       pending_operations: {
         Row: {
+          approval_hash: string
           consumed_at: string | null
           created_at: string
           created_by: string | null
           expires_at: string
+          guard: Json
           id: string
           operation: Json
           operation_hash: string
@@ -865,10 +883,12 @@ export type Database = {
           provider: string
         }
         Insert: {
+          approval_hash: string
           consumed_at?: string | null
           created_at: string
           created_by?: string | null
           expires_at: string
+          guard: Json
           id: string
           operation: Json
           operation_hash: string
@@ -878,10 +898,12 @@ export type Database = {
           provider: string
         }
         Update: {
+          approval_hash?: string
           consumed_at?: string | null
           created_at?: string
           created_by?: string | null
           expires_at?: string
+          guard?: Json
           id?: string
           operation?: Json
           operation_hash?: string

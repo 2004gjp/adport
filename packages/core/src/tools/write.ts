@@ -7,6 +7,26 @@ const TWO_STEP_NOTE =
   'Two-step write: call WITHOUT pending_operation_id to get a dry-run preview and a pending_operation_id; ' +
   'call again with IDENTICAL arguments plus that id to apply.';
 
+function defaultTargetKey(input: {
+  provider: string;
+  tool: string;
+  accountId: string;
+  payload: Record<string, unknown>;
+}): string {
+  const identities = Object.entries(input.payload)
+    .filter(([key]) => /(?:^|_)ids?$/i.test(key))
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([key, value]) => [
+      key,
+      Array.isArray(value) ? [...value].map(String).sort() : String(value),
+    ]);
+  // Creates commonly have no entity id yet. Tool scope is deliberately
+  // conservative there; updates/removals resolve to entity + field because
+  // each guarded tool represents one mutation kind.
+  const scope = identities.length ? JSON.stringify(identities) : 'collection';
+  return `${input.provider}:${input.accountId}:${input.tool}:${scope}`;
+}
+
 /**
  * Wrap a provider mutation as a two-step (validate → apply) tool.
  * This is the only sanctioned way to expose a write; the handler always goes
@@ -65,7 +85,9 @@ export function guardedWriteTool<S extends z.ZodObject<z.ZodRawShape>>(def: {
         provider: def.provider,
         accountId: account_id,
         kind: def.kind,
-        ...(def.targetKey ? { targetKey: def.targetKey({ accountId: account_id, payload }) } : {}),
+        targetKey: def.targetKey
+          ? def.targetKey({ accountId: account_id, payload })
+          : defaultTargetKey({ provider: def.provider, tool: def.name, accountId: account_id, payload }),
         payload,
       };
       if (!pending_operation_id) {

@@ -14,7 +14,9 @@ import { AuditLog, type AuditEntryStore } from './audit.js';
 import {
   SqliteOperationLedger,
   type AttemptClaim,
+  type AttemptRecord,
   type OperationLedger,
+  type OperationState,
 } from './ledger.js';
 import { PendingStore, type PendingOperationStore } from './pending.js';
 import type { Policy } from './policy.js';
@@ -66,6 +68,13 @@ export function hashOperation(op: WriteOperation): string {
   return createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
 }
 
+/** Hash the exact user-approved execution contract, including policy coercions and observed preview facts. */
+export function hashApproval(op: WriteOperation, guard: WriteGuard, preview: WritePreview): string {
+  return createHash('sha256')
+    .update(JSON.stringify(canonicalize({ op, guard, preview })))
+    .digest('hex');
+}
+
 /**
  * The single gate for all mutations. Enforces the two-step contract:
  * validate() dry-runs the operation and issues a pending-operation id;
@@ -83,41 +92,101 @@ export class PolicyEngine {
     return { forcePausedCreation: this.policy.paused_creation };
   }
 
+  async readOperation(operationId: string): Promise<OperationState | undefined> {
+    return this.ledger.findByOperation(operationId);
+  }
+
+  /** Recover expired attempts and retry durable ledger-to-audit projection. */
+  async projectExecutionResults(now = new Date()): Promise<ApplyOutcome[]> {
+    await this.ledger.recoverExpiredAttempts(now);
+    const pendingExports = await this.ledger.listPendingAuditExports();
+    const outcomes: ApplyOutcome[] = [];
+    for (const claim of pendingExports) {
+      const result = claim.attempt.result;
+      if (!result) continue;
+      outcomes.push(this.outcomeFromClaim(claim));
+      try {
+        await this.audit.append({
+          event: 'execution_result',
+          provider: claim.operation.provider,
+          tool: claim.operation.tool,
+          accountId: claim.operation.accountId,
+          ...(claim.operation.pendingId ? { pendingId: claim.operation.pendingId } : {}),
+          operationId: claim.operation.operationId,
+          attemptId: claim.attempt.attemptId,
+          applyRequestId: claim.attempt.applyRequestId,
+          resultStatus: result.status,
+          summary: claim.operation.preview.summary,
+          details: {
+            evidence: result.evidence,
+            ...(result.status === 'succeeded' ? { resourceIds: result.resourceIds } : {}),
+            providerDetails: result.details,
+          },
+        });
+        await this.ledger.markAuditExported(
+          claim.operation.operationId,
+          claim.attempt.attemptId,
+          now,
+        );
+      } catch {
+        // The ledger remains authoritative. A later projector pass retries the
+        // export without invoking the Provider again.
+      }
+    }
+    return outcomes;
+  }
+
   async validate(provider: AdProvider, op: WriteOperation): Promise<ValidationOutcome> {
-    await this.ledger.recoverExpiredAttempts();
+    await this.projectExecutionResults();
     await this.pending.sweep(); // opportunistic cleanup of expired entries
     await this.checkStaticPolicy(op);
-    const preview = await provider.previewWrite(op, this.guard());
+    const guard = this.guard();
+    const preview = await provider.previewWrite(op, guard);
     await this.checkBudgetPolicy(op, preview);
 
     const id = randomUUID();
     const operationId = randomUUID();
     const now = Date.now();
     const expiresAt = new Date(now + this.policy.pending_ttl_minutes * 60_000).toISOString();
+    const opHash = hashOperation(op);
+    const approvalHash = hashApproval(op, guard, preview);
     await this.pending.put({
       id,
       operationId,
       provider: provider.id,
-      opHash: hashOperation(op),
+      approvalHash,
+      opHash,
       op,
+      guard,
       preview,
       createdAt: new Date(now).toISOString(),
       expiresAt,
     });
-    await this.ledger.registerOperation({
+    const registered = await this.ledger.registerOperation({
       operationId,
       pendingId: id,
       provider: provider.id,
       tool: op.tool,
       accountId: op.accountId,
       targetKey: op.targetKey ?? `${provider.id}:${op.accountId}:${op.tool}`,
-      opHash: hashOperation(op),
+      approvalHash,
+      opHash,
       op,
+      guard,
       preview,
       status: 'approved',
       createdAt: new Date(now).toISOString(),
       expiresAt,
     });
+    if (registered.operationId !== operationId) {
+      await this.pending.delete(id);
+      return {
+        pendingOperationId: registered.pendingId,
+        operationId: registered.operationId,
+        preview: registered.preview,
+        expiresAt: registered.expiresAt,
+      };
+    }
     await this.audit.append({
       event: 'validated',
       provider: provider.id,
@@ -136,7 +205,7 @@ export class PolicyEngine {
     pendingId: string,
     request: ApplyRequest = { applyRequestId: `legacy:${pendingId}` },
   ): Promise<ApplyOutcome> {
-    await this.ledger.recoverExpiredAttempts();
+    await this.projectExecutionResults();
     const replay = await this.ledger.findByApplyRequest(request.applyRequestId);
     if (replay) {
       if (
@@ -170,8 +239,10 @@ export class PolicyEngine {
         id: previous.operation.pendingId,
         operationId: previous.operation.operationId,
         provider: previous.operation.provider,
+        approvalHash: previous.operation.approvalHash,
         opHash: previous.operation.opHash,
         op: previous.operation.op,
+        guard: previous.operation.guard,
         preview: previous.operation.preview,
         createdAt: previous.operation.createdAt,
         expiresAt: previous.operation.expiresAt,
@@ -196,8 +267,17 @@ export class PolicyEngine {
         'The operation differs from what was validated. Re-validate with the exact arguments you intend to apply.',
       );
     }
-    // Policy may have changed between validate and apply; re-check.
+    // Policy may have changed between validate and apply. A stricter current
+    // guard requires a new approval; a relaxed policy never relaxes the
+    // already-approved guard.
     await this.checkStaticPolicy(op);
+    const currentGuard = this.guard();
+    if (currentGuard.forcePausedCreation && !pending.guard.forcePausedCreation) {
+      throw new AdportError(
+        'PENDING_MISMATCH',
+        'Policy became stricter after approval. Validate again under the current policy.',
+      );
+    }
     await this.checkBudgetPolicy(op, pending.preview);
 
     const claim = await this.ledger.claimAttempt({
@@ -209,29 +289,48 @@ export class PolicyEngine {
 
     let result: WriteResult;
     try {
-      result = await provider.applyWrite(op, this.guard(), {
-        operationId: claim.operation.operationId,
-        attemptId: claim.attempt.attemptId,
-        applyRequestId: claim.attempt.applyRequestId,
-        fencingToken: claim.attempt.fencingToken,
-        renewLease: async () => {
-          const renewed = await this.ledger.renewAttemptLease({
-            operationId: claim.operation.operationId,
-            attemptId: claim.attempt.attemptId,
-            fencingToken: claim.attempt.fencingToken,
-          });
-          return { leaseExpiresAt: renewed.leaseExpiresAt };
-        },
-        beforeWrite: (evidence) => {
-          assertExecutionEvidence(evidence);
-          return this.ledger.issueWritePermit({
-            operationId: claim.operation.operationId,
-            attemptId: claim.attempt.attemptId,
-            fencingToken: claim.attempt.fencingToken,
-            evidence,
-          });
-        },
-      });
+      const freshPreview = await provider.previewWrite(op, pending.guard);
+      const freshApprovalHash = hashApproval(op, pending.guard, freshPreview);
+      if (freshApprovalHash !== pending.approvalHash) {
+        result = {
+          status: 'conflict',
+          applied: false,
+          evidence: {
+            kind: 'approval_snapshot_conflict',
+            observedAt: new Date().toISOString(),
+            facts: {
+              approvedHash: pending.approvalHash,
+              observedHash: freshApprovalHash,
+              approvedSummary: pending.preview.summary,
+              observedSummary: freshPreview.summary,
+            },
+          },
+        };
+      } else {
+        result = await provider.applyWrite(op, pending.guard, {
+          operationId: claim.operation.operationId,
+          attemptId: claim.attempt.attemptId,
+          applyRequestId: claim.attempt.applyRequestId,
+          fencingToken: claim.attempt.fencingToken,
+          renewLease: async () => {
+            const renewed = await this.ledger.renewAttemptLease({
+              operationId: claim.operation.operationId,
+              attemptId: claim.attempt.attemptId,
+              fencingToken: claim.attempt.fencingToken,
+            });
+            return { leaseExpiresAt: renewed.leaseExpiresAt };
+          },
+          beforeWrite: (evidence) => {
+            assertExecutionEvidence(evidence);
+            return this.ledger.issueWritePermit({
+              operationId: claim.operation.operationId,
+              attemptId: claim.attempt.attemptId,
+              fencingToken: claim.attempt.fencingToken,
+              evidence,
+            });
+          },
+        });
+      }
     } catch (error) {
       const afterWriteIntent = await this.ledger.hasWriteIntent(claim.attempt.attemptId);
       result = this.failureResult(error, afterWriteIntent ? 'unknown' : 'not_applied');
@@ -269,35 +368,29 @@ export class PolicyEngine {
       };
     }
 
-    const attempt = await this.ledger.settleAttempt({
-      operationId: claim.operation.operationId,
-      attemptId: claim.attempt.attemptId,
-      fencingToken: claim.attempt.fencingToken,
-      result,
-    });
-    await this.pending.delete(pendingId);
-    // The operation ledger is authoritative. A JSONL export failure must never
-    // cause a completed Provider call to be invoked again by an upper layer.
+    let attempt: AttemptRecord;
     try {
-      await this.audit.append({
-        event: 'execution_result',
-        provider: provider.id,
-        tool: op.tool,
-        accountId: op.accountId,
-        pendingId,
+      attempt = await this.ledger.settleAttempt({
         operationId: claim.operation.operationId,
-        attemptId: attempt.attemptId,
-        applyRequestId: attempt.applyRequestId,
-        resultStatus: result.status,
-        summary: pending.preview.summary,
-        details: {
-          evidence: result.evidence,
-          ...(result.status === 'succeeded' ? { resourceIds: result.resourceIds } : {}),
-          providerDetails: result.details,
-        },
+        attemptId: claim.attempt.attemptId,
+        fencingToken: claim.attempt.fencingToken,
+        result,
       });
+    } catch (error) {
+      // A lease-recovery worker can durably settle the attempt between the
+      // Provider return and this transaction. Its terminal result is
+      // authoritative: never overwrite it and never turn the safe recovery
+      // outcome into a transport error for the caller.
+      const authoritative = await this.ledger.findByAttempt(claim.attempt.attemptId);
+      if (!authoritative?.attempt.result) throw error;
+      attempt = authoritative.attempt;
+      result = authoritative.attempt.result;
+    }
+    await this.pending.delete(pendingId);
+    try {
+      await this.projectExecutionResults();
     } catch {
-      // Ledger settlement above remains the source of truth; export is retryable.
+      // Settlement is already durable; projection will be retried later.
     }
     return {
       status: result.status,

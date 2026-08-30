@@ -79,6 +79,7 @@ export class AuditRunner {
                 detail: ruleFinding.detail,
                 recommendation: ruleFinding.recommendation,
                 proposedAction: ruleFinding.proposedAction,
+                ...(existing?.execution ? { execution: existing.execution } : {}),
                 metrics: ruleFinding.metrics,
                 dateRange: range,
                 status: 'open',

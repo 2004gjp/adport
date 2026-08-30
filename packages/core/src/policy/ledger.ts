@@ -8,6 +8,7 @@ import { adportHome } from '../paths.js';
 import type {
   ExecutionEvidence,
   ExecutionStatus,
+  WriteGuard,
   WriteOperation,
   WritePermit,
   WritePreview,
@@ -25,8 +26,10 @@ export interface OperationRecord {
   tool: string;
   accountId: string;
   targetKey: string;
+  approvalHash: string;
   opHash: string;
   op: WriteOperation;
+  guard: WriteGuard;
   preview: WritePreview;
   status: 'approved' | 'executing' | ExecutionStatus;
   createdAt: string;
@@ -54,6 +57,11 @@ export interface AttemptClaim {
   attempt: AttemptRecord;
 }
 
+export interface OperationState {
+  operation: OperationRecord;
+  attempt?: AttemptRecord;
+}
+
 export interface LedgerEvent {
   eventId: number;
   operationId: string;
@@ -65,7 +73,8 @@ export interface LedgerEvent {
 }
 
 export interface OperationLedger {
-  registerOperation(operation: OperationRecord): Promise<void>;
+  registerOperation(operation: OperationRecord): Promise<OperationRecord>;
+  findByOperation(operationId: string): Promise<OperationState | undefined>;
   findByApplyRequest(applyRequestId: string): Promise<AttemptClaim | undefined>;
   findByAttempt(attemptId: string): Promise<AttemptClaim | undefined>;
   claimAttempt(input: {
@@ -83,6 +92,8 @@ export interface OperationLedger {
     now?: Date;
   }): Promise<AttemptRecord>;
   recoverExpiredAttempts(now?: Date): Promise<AttemptRecord[]>;
+  listPendingAuditExports(): Promise<AttemptClaim[]>;
+  markAuditExported(operationId: string, attemptId: string, now?: Date): Promise<void>;
   listEvents(operationId: string): Promise<LedgerEvent[]>;
   issueWritePermit(input: {
     operationId: string;
@@ -115,8 +126,10 @@ function operationFromRow(row: SqlRow): OperationRecord {
     tool: String(row.tool),
     accountId: String(row.account_id),
     targetKey: String(row.target_key),
+    approvalHash: String(row.approval_hash),
     opHash: String(row.op_hash),
     op: parse<WriteOperation>(row.op_json),
+    guard: parse<WriteGuard>(row.guard_json),
     preview: parse<WritePreview>(row.preview_json),
     status: String(row.status) as OperationRecord['status'],
     createdAt: String(row.created_at),
@@ -165,8 +178,11 @@ export class SqliteOperationLedger implements OperationLedger {
         tool TEXT NOT NULL,
         account_id TEXT NOT NULL,
         target_key TEXT NOT NULL,
+        approval_hash TEXT NOT NULL,
+        active_approval_hash TEXT,
         op_hash TEXT NOT NULL,
         op_json TEXT NOT NULL,
+        guard_json TEXT NOT NULL,
         preview_json TEXT NOT NULL,
         status TEXT NOT NULL,
         fencing_version INTEGER NOT NULL DEFAULT 0,
@@ -212,6 +228,29 @@ export class SqliteOperationLedger implements OperationLedger {
         created_at TEXT NOT NULL
       );
     `);
+    const operationColumns = (db.prepare('PRAGMA table_info(operations)').all() as Array<{ name: string }>).map(
+      (column) => column.name,
+    );
+    if (!operationColumns.includes('approval_hash')) {
+      db.exec('ALTER TABLE operations ADD COLUMN approval_hash TEXT');
+      db.exec('UPDATE operations SET approval_hash=op_hash WHERE approval_hash IS NULL');
+    }
+    if (!operationColumns.includes('active_approval_hash')) {
+      db.exec('ALTER TABLE operations ADD COLUMN active_approval_hash TEXT');
+      db.exec("UPDATE operations SET active_approval_hash=approval_hash WHERE status IN ('approved','executing','not_applied')");
+    }
+    if (!operationColumns.includes('guard_json')) {
+      db.exec('ALTER TABLE operations ADD COLUMN guard_json TEXT');
+      db.exec(`UPDATE operations SET guard_json='{"forcePausedCreation":false}' WHERE guard_json IS NULL`);
+    }
+    db.exec(`UPDATE operations AS candidate SET active_approval_hash=NULL
+      WHERE active_approval_hash IS NOT NULL AND EXISTS (
+        SELECT 1 FROM operations AS retained
+        WHERE retained.active_approval_hash=candidate.active_approval_hash
+          AND (retained.created_at<candidate.created_at OR
+            (retained.created_at=candidate.created_at AND retained.operation_id<candidate.operation_id))
+      )`);
+    db.exec('CREATE UNIQUE INDEX IF NOT EXISTS operations_active_approval_idx ON operations(active_approval_hash)');
     const attemptColumns = (db.prepare('PRAGMA table_info(attempts)').all() as Array<{ name: string }>).map(
       (column) => column.name,
     );
@@ -249,21 +288,33 @@ export class SqliteOperationLedger implements OperationLedger {
     }
   }
 
-  async registerOperation(operation: OperationRecord): Promise<void> {
-    this.transaction((db) => {
+  async registerOperation(operation: OperationRecord): Promise<OperationRecord> {
+    return this.transaction((db) => {
       const existing = db.prepare('SELECT * FROM operations WHERE operation_id=?').get(operation.operationId) as
         | SqlRow
         | undefined;
       if (existing) {
-        if (String(existing.op_hash) !== operation.opHash) {
+        if (
+          String(existing.op_hash) !== operation.opHash ||
+          String(existing.approval_hash) !== operation.approvalHash
+        ) {
           throw new AdportError('PENDING_MISMATCH', 'operation_id is already bound to different arguments');
         }
-        return;
+        return operationFromRow(existing);
       }
+      db.prepare(`UPDATE operations SET active_approval_hash=NULL
+        WHERE active_approval_hash IS NOT NULL AND status IN ('approved','not_applied') AND expires_at<=?`).run(
+        operation.createdAt,
+      );
+      const equivalent = db.prepare(`SELECT * FROM operations
+        WHERE active_approval_hash=? AND status IN ('approved','executing','not_applied')`).get(
+        operation.approvalHash,
+      ) as SqlRow | undefined;
+      if (equivalent) return operationFromRow(equivalent);
       db.prepare(`
-        INSERT INTO operations(operation_id,pending_id,provider,tool,account_id,target_key,op_hash,
-          op_json,preview_json,status,created_at,expires_at)
-        VALUES (?,?,?,?,?,?,?,?,?,'approved',?,?)
+        INSERT INTO operations(operation_id,pending_id,provider,tool,account_id,target_key,approval_hash,
+          active_approval_hash,op_hash,op_json,guard_json,preview_json,status,created_at,expires_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'approved',?,?)
       `).run(
         operation.operationId,
         operation.pendingId,
@@ -271,8 +322,11 @@ export class SqliteOperationLedger implements OperationLedger {
         operation.tool,
         operation.accountId,
         operation.targetKey,
+        operation.approvalHash,
+        operation.approvalHash,
         operation.opHash,
         JSON.stringify(operation.op),
+        JSON.stringify(operation.guard),
         JSON.stringify(operation.preview),
         operation.createdAt,
         operation.expiresAt,
@@ -280,9 +334,14 @@ export class SqliteOperationLedger implements OperationLedger {
       db.prepare(`INSERT INTO ledger_events(operation_id,event,payload_json,created_at)
         VALUES (?,'approved',?,?)`).run(
         operation.operationId,
-        JSON.stringify({ pendingId: operation.pendingId, opHash: operation.opHash }),
+        JSON.stringify({
+          pendingId: operation.pendingId,
+          opHash: operation.opHash,
+          approvalHash: operation.approvalHash,
+        }),
         operation.createdAt,
       );
+      return operation;
     });
   }
 
@@ -296,6 +355,24 @@ export class SqliteOperationLedger implements OperationLedger {
         String(attemptRow.operation_id),
       ) as SqlRow;
       return { created: false, operation: operationFromRow(operationRow), attempt: attemptFromRow(attemptRow) };
+    });
+  }
+
+  async findByOperation(operationId: string): Promise<OperationState | undefined> {
+    return this.read((db) => {
+      const operationRow = db.prepare('SELECT * FROM operations WHERE operation_id=?').get(operationId) as
+        | SqlRow
+        | undefined;
+      if (!operationRow) return undefined;
+      const attemptRow = operationRow.current_attempt_id
+        ? db.prepare('SELECT * FROM attempts WHERE attempt_id=?').get(String(operationRow.current_attempt_id)) as
+            | SqlRow
+            | undefined
+        : undefined;
+      return {
+        operation: operationFromRow(operationRow),
+        ...(attemptRow ? { attempt: attemptFromRow(attemptRow) } : {}),
+      };
     });
   }
 
@@ -324,6 +401,13 @@ export class SqliteOperationLedger implements OperationLedger {
         | SqlRow
         | undefined;
       if (duplicate) {
+        const boundRetry = duplicate.retry_of_attempt_id ? String(duplicate.retry_of_attempt_id) : undefined;
+        if (String(duplicate.operation_id) !== input.operationId || boundRetry !== input.retryOfAttemptId) {
+          throw new AdportError(
+            'PENDING_MISMATCH',
+            'apply_request_id is already bound to a different operation or retry request',
+          );
+        }
         const operationRow = db.prepare('SELECT * FROM operations WHERE operation_id=?').get(
           String(duplicate.operation_id),
         ) as SqlRow;
@@ -342,6 +426,14 @@ export class SqliteOperationLedger implements OperationLedger {
       const fence = db.prepare('SELECT target_key FROM target_fences WHERE target_key=?').get(operation.targetKey);
       if (fence) {
         throw new AdportError('POLICY_VIOLATION', 'Target is isolated after an UNKNOWN result; reconcile it first.');
+      }
+      const targetOwner = db.prepare(`SELECT operation_id FROM operations
+        WHERE target_key=? AND operation_id<>? AND status='executing'`).get(
+        operation.targetKey,
+        input.operationId,
+      );
+      if (targetOwner) {
+        throw new AdportError('POLICY_VIOLATION', 'Another operation for this target is already executing.');
       }
       if (operation.status === 'approved' && input.retryOfAttemptId) {
         throw new AdportError('PENDING_MISMATCH', 'A first attempt cannot declare retry_of_attempt_id');
@@ -493,8 +585,10 @@ export class SqliteOperationLedger implements OperationLedger {
           String(row.attempt_id),
         );
         db.prepare(`UPDATE operations
-          SET status=?,fencing_version=fencing_version+1
+          SET status=?,fencing_version=fencing_version+1,
+            active_approval_hash=CASE WHEN ?='not_applied' THEN active_approval_hash ELSE NULL END
           WHERE operation_id=? AND current_attempt_id=? AND status='executing'`).run(
+          status,
           status,
           String(row.operation_id),
           String(row.attempt_id),
@@ -532,23 +626,9 @@ export class SqliteOperationLedger implements OperationLedger {
   }): Promise<WritePermit> {
     assertExecutionEvidence(input.evidence);
     return this.transaction((db) => {
-      const existing = db.prepare('SELECT * FROM write_permits WHERE attempt_id=?').get(input.attemptId) as
-        | SqlRow
-        | undefined;
-      if (existing) {
-        if (Number(existing.fencing_token) !== input.fencingToken) {
-          throw new AdportError('POLICY_VIOLATION', 'Stale fencing token cannot reuse a write permit');
-        }
-        return {
-          permitId: String(existing.permit_id),
-          operationId: input.operationId,
-          attemptId: input.attemptId,
-          fencingToken: input.fencingToken,
-          issuedAt: String(existing.issued_at),
-        };
-      }
       const row = db.prepare(`
         SELECT attempts.*, operations.current_attempt_id, operations.status AS operation_status,
+          operations.target_key,
           operations.fencing_version AS operation_fencing_version
         FROM attempts JOIN operations USING(operation_id)
         WHERE attempts.attempt_id=? AND attempts.operation_id=?
@@ -564,6 +644,36 @@ export class SqliteOperationLedger implements OperationLedger {
         Date.parse(String(row.lease_expires_at)) <= (input.now ?? new Date()).getTime()
       ) {
         throw new AdportError('POLICY_VIOLATION', 'Write permit rejected for inactive or stale attempt');
+      }
+      const targetOwner = db.prepare(`SELECT operation_id FROM operations
+        WHERE target_key=? AND operation_id<>? AND status='executing'`).get(
+        String(row.target_key),
+        input.operationId,
+      );
+      if (targetOwner) {
+        throw new AdportError('POLICY_VIOLATION', 'Write permit rejected because another operation owns the target');
+      }
+      const existing = db.prepare(`
+        SELECT write_permits.*, attempts.operation_id
+        FROM write_permits JOIN attempts USING(attempt_id)
+        WHERE write_permits.attempt_id=?
+      `).get(input.attemptId) as
+        | SqlRow
+        | undefined;
+      if (existing) {
+        if (
+          String(existing.operation_id) !== input.operationId ||
+          Number(existing.fencing_token) !== input.fencingToken
+        ) {
+          throw new AdportError('POLICY_VIOLATION', 'Write permit is bound to a different operation or fencing token');
+        }
+        return {
+          permitId: String(existing.permit_id),
+          operationId: input.operationId,
+          attemptId: input.attemptId,
+          fencingToken: input.fencingToken,
+          issuedAt: String(existing.issued_at),
+        };
       }
       const permitId = randomUUID();
       const issuedAt = (input.now ?? new Date()).toISOString();
@@ -628,7 +738,10 @@ export class SqliteOperationLedger implements OperationLedger {
         settledAt,
         input.attemptId,
       );
-      db.prepare(`UPDATE operations SET status=? WHERE operation_id=? AND current_attempt_id=?`).run(
+      db.prepare(`UPDATE operations SET status=?,
+        active_approval_hash=CASE WHEN ?='not_applied' THEN active_approval_hash ELSE NULL END
+        WHERE operation_id=? AND current_attempt_id=?`).run(
+        input.result.status,
         input.result.status,
         input.operationId,
         input.attemptId,
@@ -652,6 +765,50 @@ export class SqliteOperationLedger implements OperationLedger {
 
   async hasWriteIntent(attemptId: string): Promise<boolean> {
     return this.read((db) => Boolean(db.prepare('SELECT attempt_id FROM write_permits WHERE attempt_id=?').get(attemptId)));
+  }
+
+  async listPendingAuditExports(): Promise<AttemptClaim[]> {
+    return this.read((db) => {
+      const rows = db.prepare(`
+        SELECT attempts.* FROM attempts
+        WHERE attempts.status<>'executing' AND attempts.result_json IS NOT NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM ledger_events exported
+            WHERE exported.attempt_id=attempts.attempt_id AND exported.event='audit_exported'
+          )
+        ORDER BY attempts.created_at
+      `).all() as SqlRow[];
+      return rows.map((attemptRow) => {
+        const operationRow = db.prepare('SELECT * FROM operations WHERE operation_id=?').get(
+          String(attemptRow.operation_id),
+        ) as SqlRow;
+        return {
+          created: false,
+          operation: operationFromRow(operationRow),
+          attempt: attemptFromRow(attemptRow),
+        };
+      });
+    });
+  }
+
+  async markAuditExported(operationId: string, attemptId: string, now = new Date()): Promise<void> {
+    this.transaction((db) => {
+      const attempt = db.prepare('SELECT apply_request_id FROM attempts WHERE attempt_id=? AND operation_id=?').get(
+        attemptId,
+        operationId,
+      ) as SqlRow | undefined;
+      if (!attempt) throw new AdportError('PENDING_NOT_FOUND', `Attempt not found: ${attemptId}`);
+      const exported = db.prepare(`SELECT event_id FROM ledger_events
+        WHERE attempt_id=? AND event='audit_exported'`).get(attemptId);
+      if (exported) return;
+      db.prepare(`INSERT INTO ledger_events(operation_id,attempt_id,apply_request_id,event,payload_json,created_at)
+        VALUES (?,?,?,'audit_exported','{}',?)`).run(
+        operationId,
+        attemptId,
+        String(attempt.apply_request_id),
+        now.toISOString(),
+      );
+    });
   }
 
   async listEvents(operationId: string): Promise<LedgerEvent[]> {

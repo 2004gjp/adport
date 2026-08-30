@@ -2,8 +2,9 @@ import { z } from 'zod';
 import { AdportError } from '../errors.js';
 import { DATE_PRESETS } from '../model.js';
 import { defineTool, type AnyToolDefinition } from '../tools/registry.js';
+import type { PolicyEngine } from '../policy/engine.js';
 import { AuditRunner } from './runner.js';
-import { FindingsStore } from './store.js';
+import { FindingsStore, type FindingsRepository } from './store.js';
 
 const dateRangeSchema = z.union([
   z.enum(DATE_PRESETS),
@@ -12,6 +13,30 @@ const dateRangeSchema = z.union([
     end: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   }),
 ]);
+
+async function projectFindingExecutions(store: FindingsRepository, engine: PolicyEngine): Promise<void> {
+  await engine.projectExecutionResults();
+  for (const finding of await store.list()) {
+    if (!finding.execution) continue;
+    const state = await engine.readOperation(finding.execution.operationId);
+    const result = state?.attempt?.result;
+    if (!state?.attempt || !result) continue;
+    const status = result.status === 'succeeded'
+      ? 'applied'
+      : result.status === 'unknown'
+        ? 'manual_review'
+        : finding.status;
+    const execution = {
+      ...finding.execution,
+      attemptId: state.attempt.attemptId,
+      applyRequestId: state.attempt.applyRequestId,
+      resultStatus: result.status,
+    };
+    if (status !== finding.status || JSON.stringify(execution) !== JSON.stringify(finding.execution)) {
+      await store.save({ ...finding, status, execution, updatedAt: new Date().toISOString() });
+    }
+  }
+}
 
 export function auditTools(): AnyToolDefinition[] {
   return [
@@ -69,7 +94,9 @@ export function auditTools(): AnyToolDefinition[] {
       }),
       annotations: { readOnly: true },
       async handler(input, ctx) {
-        const findings = await (ctx.findings ?? new FindingsStore()).list(input);
+        const store = ctx.findings ?? new FindingsStore();
+        await projectFindingExecutions(store, ctx.engine);
+        const findings = await store.list(input);
         return { findings, count: findings.length };
       },
     }),
@@ -102,10 +129,25 @@ export function auditTools(): AnyToolDefinition[] {
           throw new AdportError('PROVIDER_ERROR', 'recommendation_apply requires a tool registry in context');
         }
         const store = ctx.findings ?? new FindingsStore();
+        await projectFindingExecutions(store, ctx.engine);
         const finding = await store.get(input.finding_id);
         if (!finding) throw new AdportError('INVALID_INPUT', `Finding not found: ${input.finding_id}`);
-        if (finding.status !== 'open') {
+        const effectiveApplyRequestId = input.pending_operation_id
+          ? input.apply_request_id ?? `initial:${input.pending_operation_id}`
+          : undefined;
+        const exactTerminalReplay = Boolean(
+          finding.execution &&
+          input.pending_operation_id === finding.execution.pendingOperationId &&
+          effectiveApplyRequestId === finding.execution.applyRequestId,
+        );
+        if (finding.status !== 'open' && !exactTerminalReplay) {
           throw new AdportError('INVALID_INPUT', `Finding ${input.finding_id} is ${finding.status}, not open`);
+        }
+        if (
+          finding.execution && input.pending_operation_id &&
+          input.pending_operation_id !== finding.execution.pendingOperationId
+        ) {
+          throw new AdportError('PENDING_MISMATCH', 'Finding is already bound to a different approved operation.');
         }
         if (!finding.proposedAction) {
           throw new AdportError(
@@ -122,11 +164,38 @@ export function auditTools(): AnyToolDefinition[] {
             ...(input.retry_of_attempt_id ? { retry_of_attempt_id: input.retry_of_attempt_id } : {}),
           },
           ctx,
-        )) as { status?: string };
-        if (result.status === 'succeeded') {
-          await store.setStatus(finding.id, 'applied');
-        } else if (result.status === 'unknown') {
-          await store.setStatus(finding.id, 'manual_review');
+        )) as {
+          status?: string;
+          pending_operation_id?: string;
+          operation_id?: string;
+          attempt_id?: string;
+          apply_request_id?: string;
+        };
+        const pendingOperationId = result.pending_operation_id ?? input.pending_operation_id;
+        const operationId = result.operation_id ?? finding.execution?.operationId;
+        const execution = pendingOperationId && operationId
+          ? {
+              pendingOperationId,
+              operationId,
+              ...(result.attempt_id ? { attemptId: result.attempt_id } : {}),
+              ...(result.apply_request_id ? { applyRequestId: result.apply_request_id } : {}),
+              ...(['succeeded', 'conflict', 'not_applied', 'unknown'].includes(result.status ?? '')
+                ? { resultStatus: result.status as 'succeeded' | 'conflict' | 'not_applied' | 'unknown' }
+                : {}),
+            }
+          : finding.execution;
+        const status = result.status === 'succeeded'
+          ? 'applied'
+          : result.status === 'unknown'
+            ? 'manual_review'
+            : finding.status;
+        if (execution || status !== finding.status) {
+          await store.save({
+            ...finding,
+            status,
+            ...(execution ? { execution } : {}),
+            updatedAt: new Date().toISOString(),
+          });
         }
         return { finding_id: finding.id, action: finding.proposedAction, result };
       },
