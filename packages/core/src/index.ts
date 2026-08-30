@@ -17,6 +17,7 @@ export {
 export {
   ProviderRegistry,
   assertExecutionEvidence,
+  assertReportLevelSupported,
   selectConnectedProviders,
   type Account,
   type AdProvider,

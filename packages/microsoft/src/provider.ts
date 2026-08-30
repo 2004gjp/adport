@@ -52,7 +52,7 @@ export class MicrosoftAdsProvider implements AdProvider {
   ) {}
 
   capabilities(): ProviderCapabilities {
-    return { serverDryRun: false };
+    return { serverDryRun: false, reportLevels: ['account', 'campaign'] };
   }
 
   standardActions(): StandardActions {
@@ -134,7 +134,7 @@ export class MicrosoftAdsProvider implements AdProvider {
 
   async report(query: NormalizedQuery): Promise<Report> {
     if (query.level !== 'campaign' && query.level !== 'account') {
-      throw new AdportError('INVALID_INPUT', 'microsoft: report supports campaign and account levels in v0');
+      throw new AdportError('CAPABILITY_UNAVAILABLE', 'microsoft: report supports campaign and account levels in v0');
     }
     const range = resolveDateRange(query.dateRange);
     const accountIds = query.accountIds ?? (await this.listAccounts()).map((a) => a.id);

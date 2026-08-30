@@ -1,5 +1,6 @@
+import { AdportError } from '../errors.js';
 import { resolveDateRange, type DatePreset, type DateRange, type ReportRow } from '../model.js';
-import { selectConnectedProviders, type ProviderRegistry } from '../provider.js';
+import { assertReportLevelSupported, selectConnectedProviders, type ProviderRegistry } from '../provider.js';
 import { corePerformancePack } from './packs/core-performance.js';
 import { FindingsStore, type FindingsRepository } from './store.js';
 import type { AuditFinding, RulePack } from './types.js';
@@ -38,30 +39,47 @@ export class AuditRunner {
     const providers = selectConnectedProviders(this.providers, options.provider);
 
     const findings: AuditFinding[] = [];
-    let evaluatedAccounts = 0;
+    const evaluatedAccountKeys = new Set<string>();
 
     for (const provider of providers) {
-      const report = await provider.report({
-        accountIds: options.accountIds,
-        level: 'campaign',
-        metrics: ['spend', 'impressions', 'clicks', 'conversions', 'conversion_value', 'ctr', 'cpc', 'cpa', 'roas'],
-        dateRange: range,
-        limit: 1000,
-      });
-      const byAccount = new Map<string, ReportRow[]>();
-      for (const row of report.rows) {
-        const rows = byAccount.get(row.accountId) ?? [];
-        rows.push(row);
-        byAccount.set(row.accountId, rows);
-      }
       const actions = provider.standardActions?.() ?? {};
+      for (const pack of packs) {
+        assertReportLevelSupported(provider, pack.requirements.level);
+        const report = await provider.report({
+          accountIds: options.accountIds,
+          level: pack.requirements.level,
+          metrics: pack.requirements.metrics,
+          dateRange: range,
+          limit: 1000,
+        });
+        const mismatched = report.rows.find((row) => row.entity.level !== pack.requirements.level);
+        if (mismatched) {
+          throw new AdportError(
+            'PROVIDER_ERROR',
+            `${provider.id}: returned ${mismatched.entity.level} data for a ${pack.requirements.level} rule pack.`,
+            { provider: provider.id, expectedLevel: pack.requirements.level, actualLevel: mismatched.entity.level },
+          );
+        }
+        const byAccount = new Map<string, ReportRow[]>();
+        for (const row of report.rows) {
+          const rows = byAccount.get(row.accountId) ?? [];
+          rows.push(row);
+          byAccount.set(row.accountId, rows);
+        }
 
-      for (const [accountId, rows] of byAccount) {
-        evaluatedAccounts += 1;
-        for (const pack of packs) {
+        for (const [accountId, rows] of byAccount) {
+          evaluatedAccountKeys.add(`${provider.id}:${accountId}`);
           const config = { ...pack.defaults, ...options.configOverrides };
           for (const rule of pack.rules) {
-            for (const ruleFinding of rule.evaluate({ provider: provider.id, accountId, rows, range, actions, config })) {
+            for (const ruleFinding of rule.evaluate({
+              provider: provider.id,
+              accountId,
+              level: pack.requirements.level,
+              rows,
+              range,
+              actions,
+              config,
+            })) {
               const id = `${rule.id}:${provider.id}:${accountId}:${ruleFinding.entity.id}`;
               const existing = await this.store.get(id);
               // Respect terminal or quarantined decisions: don't reopen dismissed,
@@ -108,7 +126,7 @@ export class AuditRunner {
         warn: findings.filter((f) => f.severity === 'warn').length,
         info: findings.filter((f) => f.severity === 'info').length,
       },
-      evaluatedAccounts,
+      evaluatedAccounts: evaluatedAccountKeys.size,
       range,
     };
   }

@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CredentialStore } from '../src/credentials/store.js';
-import { resolveDateRange, rangeDayCount } from '../src/model.js';
+import { ENTITY_LEVELS, resolveDateRange, rangeDayCount } from '../src/model.js';
 import { createContext } from '../src/context.js';
 
 let home: string;
@@ -52,6 +52,12 @@ describe('resolveDateRange', () => {
   });
 });
 
+describe('normalized entity levels', () => {
+  it('includes keyword as a first-class report level', () => {
+    expect(ENTITY_LEVELS).toContain('keyword');
+  });
+});
+
 describe('createContext + ToolRegistry', () => {
   it('fails closed when no provider is connected', async () => {
     const { ctx, registry } = await createContext();
@@ -76,11 +82,18 @@ describe('createContext + ToolRegistry', () => {
     expect(report.rows[0]?.metrics.spend).toBeTypeOf('number');
   });
 
+  it('returns capability unavailable instead of a fake keyword report', async () => {
+    const { ctx, registry } = await createContext({ includeMock: true });
+    await expect(registry.call('report', {
+      level: 'keyword', metrics: ['spend'], date_range: 'last_7_days',
+    }, ctx)).rejects.toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
+  });
+
   it('can preserve successful reads when another provider fails', async () => {
     const { ctx, registry } = await createContext({ includeMock: true });
     ctx.providers.register({
       id: 'broken',
-      capabilities: () => ({ serverDryRun: false }),
+      capabilities: () => ({ serverDryRun: false, reportLevels: ['campaign'] }),
       listAccounts: async () => { throw new Error('broken account read'); },
       report: async () => { throw new Error('broken report read'); },
       previewWrite: async () => { throw new Error('unused'); },

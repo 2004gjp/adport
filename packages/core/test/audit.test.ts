@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuditRunner } from '../src/audit/runner.js';
 import { FindingsStore, type FindingsRepository } from '../src/audit/store.js';
+import type { RulePack } from '../src/audit/types.js';
 import { createContext } from '../src/context.js';
 import { AuditLog } from '../src/policy/audit.js';
 import { PolicyEngine } from '../src/policy/engine.js';
@@ -24,6 +25,96 @@ afterEach(() => {
 });
 
 describe('AuditRunner + core-performance pack', () => {
+  it('uses each rule pack declared entity level and metrics instead of a campaign query', async () => {
+    const { ctx } = await createContext({ includeMock: true });
+    const provider = ctx.providers.get('mock');
+    const report = vi.fn(async () => ({
+      rows: [{
+        provider: 'mock',
+        accountId: 'mock-1',
+        entity: { level: 'keyword' as const, id: 'kw-1', name: '连衣裙', status: 'ENABLED' },
+        metrics: { spend: 12, clicks: 4 },
+      }],
+    }));
+    provider.capabilities = () => ({ serverDryRun: false, reportLevels: ['campaign', 'keyword'] });
+    provider.report = report;
+    const keywordPack: RulePack = {
+      name: 'keyword-test',
+      version: '1.0.0',
+      requirements: { level: 'keyword', metrics: ['spend', 'clicks'] },
+      defaults: {},
+      rules: [{
+        id: 'keyword-spend',
+        title: 'keyword spend',
+        description: 'test',
+        evaluate(context) {
+          expect(context.level).toBe('keyword');
+          return context.rows.map((row) => ({
+            entity: row.entity,
+            severity: 'info' as const,
+            title: row.entity.name,
+            detail: 'test',
+            recommendation: 'review',
+            metrics: row.metrics,
+          }));
+        },
+      }],
+    };
+
+    const result = await new AuditRunner(ctx.providers).run({ packs: [keywordPack], persist: false });
+
+    expect(report).toHaveBeenCalledWith(expect.objectContaining({
+      level: 'keyword',
+      metrics: ['spend', 'clicks'],
+    }));
+    expect(result.findings).toHaveLength(1);
+    expect(result.findings[0]?.entity.level).toBe('keyword');
+  });
+
+  it('fails explicitly when a provider cannot produce the rule pack report level', async () => {
+    const { ctx } = await createContext({ includeMock: true });
+    const provider = ctx.providers.get('mock');
+    const report = vi.spyOn(provider, 'report');
+    provider.capabilities = () => ({ serverDryRun: false, reportLevels: ['campaign'] });
+    const keywordPack: RulePack = {
+      name: 'keyword-test',
+      version: '1.0.0',
+      requirements: { level: 'keyword', metrics: ['spend'] },
+      defaults: {},
+      rules: [],
+    };
+
+    await expect(new AuditRunner(ctx.providers).run({ packs: [keywordPack], persist: false })).rejects.toMatchObject({
+      code: 'CAPABILITY_UNAVAILABLE',
+    });
+    expect(report).not.toHaveBeenCalled();
+  });
+
+  it('rejects provider rows whose entity level violates the rule pack contract', async () => {
+    const { ctx } = await createContext({ includeMock: true });
+    const provider = ctx.providers.get('mock');
+    provider.capabilities = () => ({ serverDryRun: false, reportLevels: ['keyword'] });
+    provider.report = async () => ({
+      rows: [{
+        provider: 'mock',
+        accountId: 'mock-1',
+        entity: { level: 'campaign', id: 'c1', name: '错误层级' },
+        metrics: { spend: 1 },
+      }],
+    });
+    const keywordPack: RulePack = {
+      name: 'keyword-test',
+      version: '1.0.0',
+      requirements: { level: 'keyword', metrics: ['spend'] },
+      defaults: {},
+      rules: [],
+    };
+
+    await expect(new AuditRunner(ctx.providers).run({ packs: [keywordPack], persist: false })).rejects.toMatchObject({
+      code: 'PROVIDER_ERROR',
+    });
+  });
+
   it('finds the zero-conversion campaign and proposes a pause action', async () => {
     const { ctx } = await createContext({ includeMock: true });
     const runner = new AuditRunner(ctx.providers);

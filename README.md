@@ -189,6 +189,7 @@ packages/
   apple/      Apple Ads provider
   microsoft/  Microsoft Advertising provider
   reddit/     Reddit Ads API v3 provider
+  wanxiang/   万相台 Browser Agent Provider（PR2 只读契约，写入未接通）
   mcp/        stdio MCP adapter over the shared registry
   cli/        npm CLI over the shared registry
 apps/

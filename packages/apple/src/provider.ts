@@ -95,7 +95,7 @@ export class AppleAdsProvider implements AdProvider {
 
   capabilities(): ProviderCapabilities {
     // The Platform API has no validate-only mode — previews remain client-side.
-    return { serverDryRun: false };
+    return { serverDryRun: false, reportLevels: ['account', 'campaign'] };
   }
 
   standardActions(): StandardActions {
@@ -161,7 +161,7 @@ export class AppleAdsProvider implements AdProvider {
 
   async report(query: NormalizedQuery): Promise<Report> {
     if (query.level !== 'campaign' && query.level !== 'account') {
-      throw new AdportError('INVALID_INPUT', 'apple: report supports campaign and account levels in v0');
+      throw new AdportError('CAPABILITY_UNAVAILABLE', 'apple: report supports campaign and account levels in v0');
     }
     const range = resolveDateRange(query.dateRange);
     const accountIds = query.accountIds ?? (await this.listAccounts()).map((a) => a.id);

@@ -62,7 +62,7 @@ export class TikTokAdsProvider implements AdProvider {
 
   capabilities(): ProviderCapabilities {
     // No server-side dry run in the Marketing API — previews are client-side diffs.
-    return { serverDryRun: false };
+    return { serverDryRun: false, reportLevels: ['account', 'campaign', 'ad_group', 'ad'] };
   }
 
   standardActions(): StandardActions {
@@ -98,6 +98,9 @@ export class TikTokAdsProvider implements AdProvider {
   }
 
   async report(query: NormalizedQuery): Promise<Report> {
+    if (query.level === 'keyword') {
+      throw new AdportError('CAPABILITY_UNAVAILABLE', 'tiktok: normalized keyword reports are not available');
+    }
     const range = resolveDateRange(query.dateRange);
     const accountIds = query.accountIds ?? (await this.listAccounts()).map((a) => a.id);
     const level = DATA_LEVEL[query.level];
